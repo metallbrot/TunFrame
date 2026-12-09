@@ -34,6 +34,8 @@ The data comes from the run directory (see [Output](output.md)): `run.json` for 
 - **DNS breakdown and records:** response codes, the most queried registered domains (tunnel domains marked), and, benign vs. tunnel, the shares of query types, answer record types, query name lengths and subdomain entropy, plus average query and response sizes. Hovering a bar shows that bin's count and its share of the side; the legend gives each side's total. Name length (10 characters per bin, 250 and longer in the last) and entropy (0.5 bits per character) are continuous axes, labelled at regular steps.
 - **Logs:** the run log and the DNSExfiltrator server and client output of the run (cleared at every run start, copied into the run directory at its end, so a finished run shows its own output).
 
+The leaked shares (ULV %, DLV %, Paxson ULV %) relate what left before the alarm to the whole volume sent in the window: the file in DNSExfiltrator windows, the window's Paxson bound in tunnel replays (see [Detectors and metrics](detectors.md#leakage)). A detector that misses the tunnel entirely has a ULV % of 100. Means, rankings and charts of a share cover every finished tunnel window; a window with nothing to relate to shows `–` (a gap in the report charts).
+
 The benign-only window is never part of the tunnel views (results, heatmap, wartime ranking, configuration ranking, Paxson ranking, leakage over false alarms, sweeps). A benign-only run hides the views that need tunnel traffic.
 
 ### Controls
