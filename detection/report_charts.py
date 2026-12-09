@@ -93,7 +93,6 @@ def _completed(state: dict) -> list:
     configs = [c for c in state.get("configs", []) if c.get("detectors") and c.get("name") != BENIGN_WINDOW]
     return sorted(configs, key=lambda c: order.get(c["name"], len(order)))
 
-
 def _value(config: dict, detector: str, key: str):
     for row in config.get("detectors", []):
         if row["detector"] == detector:
@@ -166,7 +165,8 @@ def _grouped_bars(plt, t, configs, detectors, key, path, y_formatter=None, ylim=
     width = min(0.8 / max(n_det, 1), 0.22)
     x = np.arange(n_cfg)
     for i, det in enumerate(detectors):
-        values = [(_value(c, det, key) or 0) for c in configs]
+        # A missing value (nothing to relate to) leaves a gap, never a 0 bar.
+        values = [np.nan if _value(c, det, key) is None else _value(c, det, key) for c in configs]
         ax.bar(x + (i - (n_det - 1) / 2) * width, values, width=width * 0.88, color=t["series"][i],
                label=det, linewidth=0)
     _config_labels(ax, [c["name"] for c in configs], fig_w, n_cfg)

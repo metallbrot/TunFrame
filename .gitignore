@@ -3,7 +3,7 @@ config.yaml
 docker/.env
 ANALYSIS.md
 DEVRECORD.md
-.claude/settings.local.json
+.claude/
 
 # Detectors under test (only MarkAll is versioned)
 detection/detectors/*

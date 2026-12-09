@@ -169,3 +169,30 @@ def test_dns_details_split_benign_and_tunnel_traffic(sampled_metrics):
     assert sum(detail['entropy']['t'].values()) == 2
     assert detail['avg']['b']['query_bytes'] == 50.0
     assert any('dns_detail' in s for s in samples)
+
+
+def test_report_bars_keep_replay_shares_and_leave_missing_values_out(tmp_path, monkeypatch):
+    """ULV % of a replay window is drawn (a missed tunnel is 100 %); a missing value is a gap, not 0."""
+    matplotlib = pytest.importorskip('matplotlib')
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    from detection import report_charts as rc
+
+    configs = [{'name': 'replay', 'detectors': [{'detector': 'D', 'ulv_percent': 100.0}]},
+               {'name': 'exfil', 'dnsexfiltrator_config': {'encoding': 'base32'},
+                'detectors': [{'detector': 'D', 'ulv_percent': 40.0}]},
+               {'name': 'empty', 'detectors': [{'detector': 'D', 'ulv_percent': None}]}]
+    figures = []
+    monkeypatch.setattr(plt, 'close', figures.append)
+    rc._grouped_bars(plt, rc.THEMES['light'], configs, ['D'], 'ulv_percent', tmp_path / 'b.png')
+    heights = [p.get_height() for p in figures[0].axes[0].patches]
+    assert heights[:2] == [100.0, 40.0]
+    assert heights[2] != heights[2]  # NaN: no bar
+
+
+def test_leak_shares_warn_when_a_dnsexfiltrator_window_has_no_file_size(caplog):
+    results = [{'net_up_bytes': 25, 'net_volume_method': 'decoded', 'traffic_volume_up_bytes': 40}]
+    with caplog.at_level(logging.WARNING, logger='dns_detector'):
+        main.add_leak_shares(results, {'tunnel_up_bytes': 100})
+    assert results[0]['ulv_basis'] == 'tunnel_payload'
+    assert 'without an announced file size' in caplog.text

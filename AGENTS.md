@@ -31,9 +31,13 @@ python3 scripts/validate_paxson_bound.py results/<run>   # offline check: bound 
 **Detectors** live in `detection/detectors/<Name>/detector.py` (contents unversioned except `MarkAll`), subclass `Detector` from `detection/detector_base/detector_base.py`, and add the registered domain (eTLD+1) to `self.alarms`. `Detector.evaluate()` computes domain-level TP/FP/FN/TN per window plus leakage fields. Peacetime alarms become each detector's allowlist; detectors are reset (allowlist kept, `on_phase_reset()` called) before each DNSExfiltrator configuration and each further replay window.
 
 **Key invariants:**
+
 - Registered domain (eTLD+1, via `tldextract` against the ICANN section of the PSL bundled with the pinned version) is the single key for ground truth, allowlists and alarms. `tldextract` is pinned in both `requirements.txt` and `docker/dnsexfiltrator-server/requirements.txt`; change both together.
+
 - Query names are classified by `query_name_problem()` in `feature_extraction.py`: valid → `detect()`; non-DNS characters → in wartime alarm for *every* detector (`rule_alarms`), dropped in peacetime; empty label / no registered domain → dropped everywhere.
-- `net_up_bytes` is the one "net leak" used for all means/rankings: exactly decoded file bytes in DNSExfiltrator windows (`detection/exfil_payload.py`), the Paxson bound in tunnel replays. Leak shares (ULV/DLV %) are only aggregated over DNSExfiltrator windows. The benign-only window is excluded from all tunnel aggregates.
+
+- `net_up_bytes` is the one "net leak" used for all means/rankings: exactly decoded file bytes in DNSExfiltrator windows (`detection/exfil_payload.py`), the Paxson bound in tunnel replays. Leak shares (ULV/DLV %) relate the leak to the whole volume of the window (file size, or the window's Paxson bound in replays), so a missed tunnel is 100 %. The benign-only window is excluded from all tunnel aggregates.
+
 - `detection/paxson_bound.py` is a lossless upper bound (Paxson et al. 2013) over names, query types and timing; `pyppmd` and `dnspython` are pinned because they determine the numbers.
 
 **Results:** `detection/reporting.py` manages `results/<name>_<timestamp>/` (`run.json`, `run.log`, `configs/<window>.json`); `detection/monitoring.py` writes `metrics.jsonl` and reads `control.json` (dashboard skip/stop); `detection/report_charts.py` writes charts and `report.html`. `scripts/dashboard.py` + `scripts/dashboard_static/` (plain JS, no build step) serve the live dashboard from those files; it is localhost-only and its only write is `control.json`.

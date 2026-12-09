@@ -76,7 +76,7 @@ const RANK_COLUMNS = [
   {key: "net_up_bytes", label: "Net leak", fmt: TF.fmtBytes, lower: true,
    title: "bytes that left before the alarm: decoded file bytes (DNSExfiltrator) or the Paxson bound (tunnel replay)"},
   {key: "ulv_percent", label: "ULV %", fmt: pct, lower: true, meter: 100,
-   title: "net leak over the whole transfer of the window (file size, or the window's Paxson bound)"},
+   title: "net leak over the whole transfer of the window (file size, or the window's Paxson bound); a missed tunnel is 100 %"},
   {key: "traffic_volume_up_bytes", label: "Leak up (raw)", fmt: TF.fmtBytes, lower: true,
    title: "query name bytes of the tunnel queries before the alarm"},
   {key: "precision", label: "Precision", fmt: v => v.toFixed(3)},

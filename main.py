@@ -950,6 +950,9 @@ def add_leak_shares(results: list, counts: dict) -> None:
     up, down = counts.get("tunnel_up_bytes", 0), counts.get("tunnel_down_bytes", 0)
     file_bytes = counts.get("exfil_file_bytes") or counts.get("exfil_file_bytes_server")
     paxson_total = counts.get("paxson_bound_bytes")
+    if not file_bytes and any(r.get("net_volume_method") == "decoded" for r in results or []):
+        logger.warning("DNSExfiltrator window without an announced file size: ULV %% falls back to the raw "
+                       "tunnel uplink (ulv_basis: tunnel_payload) and is not comparable to file-based shares")
     for result in results or []:
         lv_up = (result.get("traffic_volume_up_bytes") or 0) + (result.get("allowlisted_tunnel_up_bytes") or 0)
         lv_down = (result.get("traffic_volume_down_bytes") or 0) + (result.get("allowlisted_tunnel_down_bytes") or 0)
