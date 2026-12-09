@@ -66,6 +66,15 @@ dnsexfiltrator:
       throttle_random: 10
       label_max_size: 30
 
+# Protocol filter and suspicious features (documentation/detectors.md#what-reaches-detect).
+# Lines a conforming resolver would refuse (malformed packet, unassigned OPCODE, several
+# questions) are always dropped before the evaluation.
+rules:
+  block_after: 3                         # consecutive violations that block a domain for the window; 0 = never
+  predetector:
+    mode: off                            # off | predetector (flag for every detector) | detector (RulesSuspicious)
+    alarm_on: [non_dns_character]        # features that trigger it, see documentation/configuration.md#rules
+
 # Paxson bound (upper bound on the bytes the tunnel queries can carry): compressors to try,
 # the smallest output counts. Default and the paper's set: deflate, bzip2, ppmd.
 metrics:

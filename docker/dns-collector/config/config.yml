@@ -4,6 +4,16 @@ global:
     verbose: true
     log-malformed: true
 
+# Transforms of both sniffer pipelines (TunFrame reads their output):
+#   extract     dns.qname once more as base64 (extracted.base64_fields["dns.qname"]): the query name
+#               byte for byte, which dns.qname (JSON text) cannot hold. restore_raw_names() in
+#               detection/detector_base/feature_extraction.py puts it back into dns.qname.
+#   suspicious  the collector's per-line flags (suspicious.*), taken over as TunFrame's suspicious
+#               features (detection/predetector.py). The values below are the collector's defaults
+#               (pkg/config/transformers.go, v3.3.9); change the thresholds here. Every run copies
+#               this file into its run directory (collector_config.yml).
+# Both transforms are off unless enable: true is set.
+
 pipelines:
   - name: sniffer
     afpacket-sniffer:
@@ -14,6 +24,19 @@ pipelines:
     transforms:
       filtering:
         keep-queryip-file: "/etc/dnscollector/ip_keeplist.txt"  # nur client-network IPs behalten
+      extract:
+        enable: true
+        base64-fields: ["dns.qname"]
+      suspicious:
+        enable: true
+        threshold-qname-len: 100
+        threshold-packet-len: 1000
+        threshold-slow: 1.0
+        common-qtypes: ["A", "AAAA", "TXT", "CNAME", "PTR", "NAPTR", "DNSKEY", "SRV", "SOA", "NS", "MX", "DS", "HTTPS"]
+        unallowed-chars: ["\"", "==", "/", ":"]
+        threshold-max-labels: 10
+        whitelist-domains: ["\\.ip6\\.arpa"]
+        threshold-entropy: 4.0
     routing-policy:
       forward: ["console-output", "logfile-json"]
 
@@ -23,7 +46,21 @@ pipelines:
       device: replay0
       enable-defrag-ip: true
       chan-buffer-size: 65536
-    # kein transforms/filtering hier
+    # kein filtering hier
+    transforms:
+      extract:
+        enable: true
+        base64-fields: ["dns.qname"]
+      suspicious:
+        enable: true
+        threshold-qname-len: 100
+        threshold-packet-len: 1000
+        threshold-slow: 1.0
+        common-qtypes: ["A", "AAAA", "TXT", "CNAME", "PTR", "NAPTR", "DNSKEY", "SRV", "SOA", "NS", "MX", "DS", "HTTPS"]
+        unallowed-chars: ["\"", "==", "/", ":"]
+        threshold-max-labels: 10
+        whitelist-domains: ["\\.ip6\\.arpa"]
+        threshold-entropy: 4.0
     routing-policy:
       forward: ["console-output", "logfile-json"]
 

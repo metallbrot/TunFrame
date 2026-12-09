@@ -7,6 +7,7 @@ import main
 from detection import exfil_payload as xp
 from detection.detector_base.detector_base import Detector
 from detection.detector_base.readfile import readjson
+from detection.predetector import Rules
 from detection.reporting import SUMMARY_KEYS
 from tests.helpers import FlagTunnel, Never, evt, gen, wartime, write_log
 
@@ -121,13 +122,14 @@ def test_replay_net_leak_is_the_paxson_bound(replay_window_with_paxson):
     assert counts['tunnel_net_up_bytes'] == counts['paxson_bound_bytes']
 
 
-def test_paxson_bound_includes_rule_alarm_lines_and_excludes_dropped_ones():
+def test_paxson_bound_includes_predetector_lines_and_excludes_dropped_ones():
     names = ['ok1.tunnel.com', 't\u00e4.tunnel.com', 't\u00e4..x.tunnel.com', 'x..y.tunnel.com', 'ok2.tunnel.com']
     lines = [evt(n, ts='2026-11-24T10:00:0%d.000000000Z' % i) for i, n in enumerate(names)]
-    out = wartime([Never()], gen(lines), stop_when_all_detected=False,
+    out = wartime([Never()], gen(lines), stop_when_all_detected=False, rules=Rules(mode="predetector"),
                   paxson=main.paxson_window_for({'global': {}}, {'tunnel.com'}, "replay"))
     counts = out[5]
     assert counts['paxson_tunnel_queries'] == 4
     assert counts['tunnel_queries'] == 4
-    assert counts['dropped_names']['tunnel.com']['reasons'] == {'non-DNS character': 2, 'empty label': 1}
+    # Every rule a name breaks is counted: t\u00e4..x breaks two.
+    assert counts['dropped_names']['tunnel.com']['reasons'] == {'non-DNS character': 2, 'empty label': 2}
     assert out[0][0]['paxson_up_bytes'] > 0

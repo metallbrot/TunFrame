@@ -47,6 +47,7 @@ from config.dns_config_generator import generate_all_configs, BIND_SERVERS, RNDC
 from detection.reporting import RunReport, ReportLogHandler
 from detection.monitoring import MetricsSampler, ControlWatcher
 from detection.exfil_payload import DNSExfilPayload
+from detection.predetector import RulesSuspicious, parse_rules
 from detection.paxson_bound import PaxsonWindow, parse_compressors, window_case
 from detection.report_charts import build_report, fmt_bytes
 
@@ -59,6 +60,8 @@ RESULTS_DIR = PROJECT_ROOT / "results"
 REPORT = None  # RunReport of the current run, created in run_setup
 DETECTOR_PATH = PROJECT_ROOT / "detection" / "detectors"
 LOGFILE = DOCKER_PATH / "dns-collector" / "logs" / "dnslogs.json"
+# Collector configuration (extract and suspicious transforms); copied into every run directory.
+COLLECTOR_CONFIG = DOCKER_PATH / "dns-collector" / "config" / "config.yml"
 # DNSExfiltrator server output, appended across configurations (see docker_exec_bg_logged).
 SERVER_LOG = DOCKER_PATH / "dnsexfiltrator-server" / "volume" / "logs" / "server.log"
 CLIENT_LOG = DOCKER_PATH / "dnsexfiltrator-client" / "data" / "logs" / "client.log"
@@ -74,7 +77,8 @@ class UnifiedOutputHandler(logging.Handler):
 
     def emit(self, record):
         try:
-            msg = self.format(record)
+            # Names from the traffic may hold lone surrogates (bytes that are not UTF-8).
+            msg = self.format(record).encode("utf-8", "backslashreplace").decode("utf-8")
             is_progress = getattr(record, 'progress', False)
 
             with self._lock:
@@ -445,6 +449,13 @@ def config_subdomain_case(cfg: dict) -> str:
 def config_paxson_compressors(cfg: dict) -> tuple:
     """Return ``metrics.paxson.compressors`` (default: deflate, bzip2, ppmd), see ``parse_compressors()``."""
     return parse_compressors(cfg_safe_get(cfg, ['metrics', 'paxson', 'compressors']))
+
+
+def config_rules(cfg: dict):
+    """Return the validated ``rules`` block (protocol filter and predetector), see ``parse_rules()``."""
+    return parse_rules(cfg_safe_get(cfg, ['rules', 'block_after']),
+                       cfg_safe_get(cfg, ['rules', 'predetector', 'mode']),
+                       cfg_safe_get(cfg, ['rules', 'predetector', 'alarm_on']))
 
 
 def paxson_window_for(cfg: dict, domains, source: str, encoding: str = None) -> PaxsonWindow:
@@ -1055,6 +1066,7 @@ def build_and_save_metadata(
             "name": cfg_safe_get(cfg, ['global', 'name'], 'unknown'),
             "description": cfg_safe_get(cfg, ['global', 'description']),
             "subdomain_case": config_subdomain_case(cfg),
+            "rules": config_rules(cfg).as_dict(),
             "start_timestamp": start_timestamp.isoformat(),
             "end_timestamp": end_timestamp.isoformat(),
             "wartime_duration": format_duration(wartime_duration),
@@ -1094,7 +1106,9 @@ def build_and_save_metadata(
                 "paxson_bound_bytes", "paxson_tunnel_queries", "paxson_one_transfer",
                 "tunnel_active_seconds", "exfil_rate_bytes_per_s", "net_rate_bytes_per_s", "paxson_net_ratio",
                 "paxson_by_domain", "paxson_groups", "dropped_lines", "dropped_queries", "dropped_tunnel_lines",
-                "dropped_other_domains_lines", "dropped_names") if key in counts},
+                "dropped_other_domains_lines", "dropped_names",
+                "protocol_violation_lines", "protocol_violations_by_rule", "domain_blocked_lines", "blocked_domains",
+                "suspicious_lines", "suspicious_features") if key in counts},
             "unique_domains": len(alldomains),
             "logfile": str(LOGFILE)
         },
@@ -1384,6 +1398,7 @@ KNOWN_CONFIG_KEYS = {
                        'sweeps': None, 'profiles': None},
     'output': {'logdir': None},
     'metrics': {'paxson': {'compressors': None}},
+    'rules': {'block_after': None, 'predetector': {'mode': None, 'alarm_on': None}},
 }
 
 
@@ -1714,6 +1729,7 @@ def run_setup(cfg: dict):
     public_resolver = cfg_safe_get(cfg, ['global', 'public_resolver'], '1.1.1.1')
     subdomain_case = config_subdomain_case(cfg)  # validate before anything starts
     config_paxson_compressors(cfg)
+    rules = config_rules(cfg)
     global_allowlist_path = cfg_safe_get(cfg, ['allowlist', 'global_allowlist_path'])
     active_detectors_list = cfg_safe_get(cfg, ['detectors', 'active'], None)
     
@@ -1779,6 +1795,10 @@ def run_setup(cfg: dict):
     logger.info(f"[+] Experiment: {cfg_safe_get(cfg, ['global', 'name'], '')}")
     logger.info(f"[+] Peacetime Duration: {format_duration(peacetime_duration)}")
     logger.info(f"[+] Subdomain case for the detectors: {subdomain_case}")
+    logger.info(f"[+] Protocol filter: block a domain after "
+                + (f"{rules.block_after} violations" if rules.block_after else "never (rules.block_after: 0)")
+                + f"; predetector: {rules.mode}"
+                + (f" (alarm on {', '.join(rules.alarm_on)})" if rules.mode != "off" else ""))
     if benign_seconds:
         logger.info(f"[+] Benign-only window: {format_duration(benign_seconds)} "
                     + ("(before the tunnel windows)" if tunnel_windows else "(benign-only run: no tunnel windows)"))
@@ -1810,6 +1830,9 @@ def run_setup(cfg: dict):
     # allowlist aborts the run before any container is started.
     logger.info("[+] Loading detectors...")
     active_detectors = load_detectors(DETECTOR_PATH, active_detectors_list)
+    if rules.mode == "detector":
+        # Pseudo-detector of the suspicious features, independent of detectors.active.
+        active_detectors.append(RulesSuspicious(rules.alarm_on))
     logger.info(f"\n{len(active_detectors)} detectors loaded: {[type(d).__name__ for d in active_detectors]}\n")
     global_allowlist = load_global_allowlist(global_allowlist_path, base_dir=CONFIG_PATH.parent)
     # Last check before containers are touched: it may wait for the user.
@@ -1821,6 +1844,10 @@ def run_setup(cfg: dict):
     logger.info("[+] Ensuring clean state...")
     compose_down()
     
+    # The collector's transform thresholds belong to the run's results.
+    if COLLECTOR_CONFIG.is_file():
+        shutil.copyfile(COLLECTOR_CONFIG, report.dir / "collector_config.yml")
+
     # Clear old logfile. This is the only truncation: the collector container
     # is stopped at this point. During a run, phases read from byte offsets.
     LOGFILE.parent.mkdir(parents=True, exist_ok=True)
@@ -1896,7 +1923,8 @@ def run_peacetime_phase(
         try:
             # Run peacetime (will block until stop event is set)
             peace_logcount, alldomains = run_peacetime(active_detectors, log_generator, tunneling_domains_set,
-                                                       subdomain_case=config_subdomain_case(cfg))
+                                                       subdomain_case=config_subdomain_case(cfg),
+                                                       rules=config_rules(cfg))
         finally:
             peace_timer.cancel()
         
@@ -1937,6 +1965,7 @@ STOP_REASON_LABELS = {
     "replay_ended": "ended: tunnel replay exited without statistics",
     "client_exited": "ended: DNSExfiltrator client exited (transfer incomplete)",
     "all_detected": "ended: all tunnels detected",
+    "tunnel_blocked": "ended: every tunnel domain blocked after protocol violations",
     "timer": "ended: timer",
     "log_ended": "ended: log ended",
     "interrupted": "ended: interrupted",
@@ -2172,6 +2201,7 @@ def run_wartime_phase(
                 paxson=paxson_window_for(cfg, ground_truth, "replay" if tunnel_pcap else "other"),
                 transfer_event=transfer_complete_event if until_finished else None,
                 stop_when_all_detected=not until_finished,
+                rules=config_rules(cfg),
             )
         finally:
             war_timer.cancel()
@@ -2758,6 +2788,7 @@ def run_wartime_phase(
                     paxson=paxson_window_for(cfg, config_tunneling_domains_set, "dnsexfiltrator",
                                              config.get('encoding')),
                     stop_when_all_detected=dnsexfil_duration is not None,
+                    rules=config_rules(cfg),
                 )
             finally:
                 war_timer.cancel()
@@ -2791,8 +2822,10 @@ def run_wartime_phase(
             # Every detector alarming on every tunnel domain ends the window on purpose,
             # usually before the file has arrived: that is not a failed transfer.
             all_detected = counts.get("stop_reason") == "all_detected"
+            # Every tunnel domain blocked by the protocol filter: the transfer was broken off on purpose.
+            tunnel_blocked = counts.get("stop_reason") == "tunnel_blocked"
             transfer_incomplete = (bool(transfer_watcher) and transfer_watcher.completed_after is None
-                                   and not user_end and not all_detected)
+                                   and not user_end and not all_detected and not tunnel_blocked)
             if transfer_incomplete and not counts.get("interrupted"):
                 logger.warning(f"[!] {config_name}: the server never reported the file as saved - "
                                "the exfiltration did not complete (see the server and client logs)")
@@ -2838,6 +2871,8 @@ def run_wartime_phase(
                                else "exfiltration did not complete within the window" if transfer_incomplete
                                else "all detectors alarmed before the transfer completed"
                                if all_detected and transfer_watcher and transfer_watcher.completed_after is None
+                               else "every tunnel domain was blocked after protocol violations (transfer broken off)"
+                               if tunnel_blocked
                                else "")
             )
             if counts.get("interrupted"):

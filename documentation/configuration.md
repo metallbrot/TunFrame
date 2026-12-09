@@ -122,6 +122,26 @@ The configurations run in the order baseline, sweeps, profiles; the dashboard gr
 | --- | --- | --- | --- |
 | `metrics.paxson.compressors` | list of strings | Compressors of the [Paxson bound](detectors.md#paxson-bound); the smallest output per stream counts, so more compressors give a tighter bound. Available: `deflate`, `bzip2`, `ppmd` (the paper's set). An unknown name or an empty list aborts the run | `[deflate, bzip2, ppmd]` |
 
+## Rules
+
+Protocol filter, domain block and suspicious features; see [Detectors and metrics](detectors.md#what-reaches-detect) for what each step does. The protocol filter itself (malformed packets, unassigned OPCODEs, several questions) is always on.
+
+| Key | Type | Description | Default |
+| --- | --- | --- | --- |
+| `rules.block_after` | int ≥ 0 | Consecutive protocol-violating queries (or responses) of one registered domain after which every further line of that domain is dropped for the rest of the window; when every tunneling domain of a window is blocked, the window ends (`tunnel_blocked`). `0`: no domain block | `3` |
+| `rules.predetector.mode` | string | `off`: suspicious features are only recorded. `predetector`: a wartime line with a feature from `alarm_on` raises an alarm on its domain for every detector and does not reach `detect()`; such lines are dropped in peacetime. `detector`: the pseudo-detector `RulesSuspicious` (loaded in addition to `detectors.active`) alarms on them for itself only. An unquoted `off` is read as `false` and accepted | `off` |
+| `rules.predetector.alarm_on` | list of strings | Features that trigger the predetector or `RulesSuspicious`: `non_dns_character`, `long_domain`, `large_packet`, `uncommon_qtypes`, `excessive_labels`, `unallowed_chars`, `high_entropy`. With the default, `mode: predetector` is TunFrame's former malformed-name rule | `[non_dns_character]` |
+
+```yaml
+rules:
+  block_after: 3
+  predetector:
+    mode: predetector
+    alarm_on: [non_dns_character, high_entropy]
+```
+
+The thresholds of the collector's features (`long_domain`, `large_packet`, `uncommon_qtypes`, `excessive_labels`, `unallowed_chars`, `high_entropy`) are not part of `config.yaml`: they are set in `docker/dns-collector/config/config.yml` (the collector's defaults), and every run keeps a copy as `collector_config.yml`.
+
 ## Output
 
 | Key | Type | Description | Default |
@@ -143,6 +163,7 @@ The run aborts before any container starts when
 - a detector listed in `detectors.active` is missing or fails to load,
 - the global allowlist file does not exist,
 - a pcap name (`traffic.benign.pcap`, `traffic.tunnel.pcap`, an entry of `traffic.tunnel.pcaps`) is not a file name or relative path inside `traffic.pcap_path` (absolute, containing `..`, starting with `-`, or with control characters), a `pps` is not a number ≥ 0, or an `expansion_factor` is not a number > 0,
+- `rules.block_after` is not an integer ≥ 0, `rules.predetector.mode` is not `off`, `predetector` or `detector`, or `rules.predetector.alarm_on` is not a non-empty list of known features,
 - `metrics.paxson.compressors` is empty or names an unknown compressor, or the letter case of a DNSExfiltrator configuration cannot be decided for the Paxson bound (unknown encoding).
 
 The keys `traffic.tunnel.tunnel_server_ip` (no longer needed: the DNSExfiltrator domains always go to the server container, `192.168.4.4`), `traffic.wildcard` (wildcard pcaps are no longer supported; merge such traffic into the benign pcap), `traffic.tunnel.docker`, `traffic.tunnel.toolname` and `allowlist.local_allowlist_dir` are ignored with a warning. Any other key that TunFrame does not read (usually a typo such as `timing.wartime_duraton`) is ignored with a warning too, so check the start of the console log.

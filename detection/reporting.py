@@ -242,7 +242,8 @@ class ReportLogHandler(logging.Handler):
     def __init__(self, report: RunReport):
         super().__init__(level=logging.INFO)
         self.report = report
-        self._file = open(report.log_path, "a", encoding="utf-8")
+        # Names from the traffic may hold lone surrogates (bytes that are not UTF-8).
+        self._file = open(report.log_path, "a", encoding="utf-8", errors="backslashreplace")
         self.setFormatter(logging.Formatter("%(message)s"))
 
     def emit(self, record):

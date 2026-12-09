@@ -16,7 +16,7 @@ Every phase between setup and evaluation is optional. Each window after peacetim
 2. creates the run directory (see [Output](output.md)),
 3. loads the detectors and the global allowlist (a missing detector or allowlist aborts the run here, before any container is touched),
 4. checks that the replayed pcaps exist (`traffic.benign.pcap` with `benign.enabled`, every tunnel pcap with `tunnel.replay`); a missing one is reported as a warning in the console and on the dashboard, and the console asks whether to continue anyway. Anything but `y` (or no interactive console) aborts the run with status `failed`,
-5. stops all containers, clears the collector log and the DNSExfiltrator server and client logs,
+5. stops all containers, copies the collector configuration into the run directory (`collector_config.yml`), clears the collector log and the DNSExfiltrator server and client logs,
 6. generates the BIND configurations (see [Architecture](architecture.md#the-simulated-dns-hierarchy)),
 7. starts the `essential` Docker profile and the live monitoring.
 
@@ -64,6 +64,7 @@ A window ends at the first of:
 | --- | --- |
 | `timer` | the window's duration has passed (`timing.replay_duration`, `timing.dnsexfiltrator_duration`, `timing.wartime_duration` or `timing.benign_only_duration`) |
 | `all_detected` | every detector has flagged every tunneling domain of the window (not in a window that runs `until_finished`, which measures the whole tunnel) |
+| `tunnel_blocked` | every tunneling domain of the window is blocked after `rules.block_after` consecutive protocol violations (see [Detectors and metrics](detectors.md#what-reaches-detect)); also in a window that runs `until_finished`. The tool's transfer is broken off; a DNSExfiltrator window is then not reported as a failed transfer |
 | `transfer_complete` | DNSExfiltrator mode (with `until_finished`, or with `dnsexfiltrator.stop_on_transfer_complete`): the server printed `File saved successfully`. TunFrame waits two seconds for the collector, then lets the detectors catch up with the log as it was at that moment, so every query of the transfer is evaluated |
 | `client_exited` | `until_finished`, DNSExfiltrator: the client exited (e.g. retries exhausted) and the server did not report the file as saved within six seconds; the transfer is incomplete |
 | `replay_complete` | `until_finished`, tunnel replay: `tcpreplay` has replayed the whole pcap; TunFrame waits two seconds and lets the detectors catch up with the log, as for `transfer_complete` |

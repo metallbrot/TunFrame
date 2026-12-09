@@ -146,6 +146,36 @@ def test_paxson_compressors_setting():
             main.config_paxson_compressors({'metrics': {'paxson': {'compressors': bad}}})
 
 
+def test_rules_setting():
+    rules = main.config_rules({})
+    assert (rules.block_after, rules.mode, rules.alarm_on) == (3, 'off', ('non_dns_character',))
+    # Unquoted "off" is the boolean false in YAML.
+    assert main.config_rules({'rules': {'predetector': {'mode': False}}}).mode == 'off'
+    custom = main.config_rules({'rules': {'block_after': 0, 'predetector': {
+        'mode': 'Detector', 'alarm_on': ['high_entropy', 'long_domain']}}})
+    assert (custom.block_after, custom.mode, custom.alarm_on) == (0, 'detector', ('high_entropy', 'long_domain'))
+    assert main.unknown_config_keys({'rules': {'block_after': 1, 'predetector': {'mode': 'off', 'alarm_on': []}}}) == []
+    assert main.unknown_config_keys({'rules': {'block_afer': 1}}) == ['rules.block_afer']
+
+
+@pytest.mark.parametrize('rules', [
+    {'block_after': -1}, {'block_after': 2.5}, {'block_after': True}, {'block_after': '3'},
+    {'predetector': {'mode': 'on'}}, {'predetector': {'mode': True}},
+    {'predetector': {'alarm_on': []}}, {'predetector': {'alarm_on': 'high_entropy'}},
+    {'predetector': {'alarm_on': ['slow_domain']}}, {'predetector': {'alarm_on': ['malformed_pkt']}},
+])
+def test_invalid_rules_rejected(rules):
+    with pytest.raises(ValueError):
+        main.config_rules({'rules': rules})
+
+
+def test_example_config_rules_are_valid():
+    import yaml
+    cfg = yaml.safe_load((main.PROJECT_ROOT / 'example_config.yaml').read_text())
+    assert main.config_rules(cfg) == main.config_rules({})
+    assert main.unknown_config_keys(cfg) == []
+
+
 # --- Durations and windows ---------------------------------------------------------------------
 
 def parse(value, **kwargs):

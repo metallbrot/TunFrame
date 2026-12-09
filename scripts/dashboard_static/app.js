@@ -93,7 +93,11 @@ const RESOURCE_ENTITIES = ["main.py", "resolver", "root-simulator", "tld-simulat
 const ENDED_BY = {transfer_complete: "transfer complete", replay_complete: "pcap replayed", replay_ended: "replay exited",
                   client_exited: "client exited", all_detected: "all detected", timer: "timer",
                   log_ended: "log ended", interrupted: "interrupted", user_skip: "skipped from dashboard",
-                  user_stop: "stopped from dashboard"};
+                  user_stop: "stopped from dashboard", tunnel_blocked: "tunnel blocked"};
+// Suspicious features (tunframe.suspicious, detection/predetector.py) as labelled in the rules card.
+const FEATURE_LABELS = {non_dns_character: "non-DNS character", long_domain: "long name", large_packet: "large packet",
+                        uncommon_qtypes: "uncommon query type", excessive_labels: "many labels",
+                        unallowed_chars: "unallowed characters", high_entropy: "high entropy"};
 const STATUS_ICON = {completed: "✓", running: "●", skipped: "⊘", failed: "✕", interrupted: "■", pending: "○", "not-run": "–", done: "✓"};
 const HIDDEN_PARAMS = new Set(["password", "name"]);
 
@@ -929,6 +933,30 @@ function renderPaxsonRanking() {
         state.paxsonAll ? `Show the top ${LIMIT} only` : `Show all ${rows.length} rows`}</button></td></tr>` : "");
 }
 
+// Protocol filter and suspicious features: one table per finished window (dataset_statistics).
+function renderRules() {
+  const wins = (state.run.configs || []).filter(c => c.dataset_statistics?.suspicious_features);
+  if (!wins.length) {
+    $("rules-tables").innerHTML = '<p class="muted">No window with filter statistics yet (written when a window finishes)</p>';
+    return;
+  }
+  const num = v => TF.fmtCompact(v ?? 0);
+  $("rules-tables").innerHTML = wins.map(c => {
+    const s = c.dataset_statistics;
+    const byRule = Object.entries(s.protocol_violations_by_rule || {}).map(([k, v]) => `${TF.esc(k)} ${num(v)}`).join(", ");
+    const blocked = (s.blocked_domains || []).map(b =>
+      `${TF.esc(b.domain)}${b.tunnel ? '<span class="tag">tunnel</span>' : ""}`).join(", ");
+    const features = Object.entries(s.suspicious_features).map(([f, v]) =>
+      `<tr><td>${TF.esc(FEATURE_LABELS[f] || f)}</td><td class="mono">${num(v.tunnel)}</td><td class="mono">${num(v.benign)}</td></tr>`).join("");
+    return `<div><h3>${TF.esc(c.name)} <span class="muted small">${TF.esc(endedBy(c))}</span></h3><div class="table-wrap"><table>
+      <tr><td>Protocol violations</td><td class="mono" colspan="2">${num(s.protocol_violation_lines)}${byRule ? ` <span class="muted small">${byRule}</span>` : ""}</td></tr>
+      <tr><td>Dropped (domain blocked)</td><td class="mono" colspan="2">${num(s.domain_blocked_lines)}</td></tr>
+      <tr><td>Blocked domains</td><td class="wrap" colspan="2">${blocked || "–"}</td></tr>
+      <tr><th class="l">Suspicious feature</th><th>Tunnel</th><th>Benign</th></tr>${features}
+    </table></div></div>`;
+  }).join("");
+}
+
 // Compare: two detectors over the finished tunnel configurations, or two configurations over the
 // detectors. better: which direction is better for a DETECTOR (higher F1, lower leak). In the
 // configuration mode the "harder" configuration is the one that is worse for the detector.
@@ -1093,7 +1121,7 @@ function renderAll() {
   if (!state.run) return;
   renderTop(); renderWarnings(); renderKPIs(); renderTimes(); renderCurrent(); renderTunnelCards();
   renderTraffic(); renderResources(); renderResults(); renderBreakdown();
-  renderHeat(); renderDetectors(); renderConfigRanking(); renderCompare(); renderPaxsonRanking(); renderTradeoff(); renderSweeps(); renderRecords();
+  renderHeat(); renderDetectors(); renderConfigRanking(); renderCompare(); renderPaxsonRanking(); renderRules(); renderTradeoff(); renderSweeps(); renderRecords();
 }
 
 function renderEmpty() {

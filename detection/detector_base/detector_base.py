@@ -6,7 +6,9 @@ import time
 import logging
 from abc import ABC, abstractmethod
 from detection.detector_base.metrics import true_positive_rate, false_positive_rate
-from detection.detector_base.feature_extraction import get_registered_domain, is_response, format_bytes, query_payload_bytes, answer_payload_bytes
+from detection.detector_base.feature_extraction import (
+    get_registered_domain, is_response, format_bytes, query_payload_bytes, answer_payload_bytes, printable,
+)
 
 
 # Get the logger configured in main.py
@@ -74,7 +76,7 @@ class Detector(ABC):
         self.allowlisted_tunnel_lv_up = 0
         self.allowlisted_tunnel_lv_down = 0
         self.alarms = set()
-        # Domains flagged by the malformed-name rule (non-DNS characters), not by detect().
+        # Domains flagged by the predetector (rules.predetector.mode: predetector), not by detect().
         self.rule_alarms = set()
         if clear_allowlist:
             self.allowlist = set()
@@ -127,14 +129,16 @@ class Detector(ABC):
 
         if len(self.alarms) > alarm_count_pre:
             color = "\033[92m" if istunnel else "\033[91m"
-            logger.info(f"\n{self.__class__.__name__}: Added {color}{domain}\033[0m to alarms")
+            logger.info(f"\n{self.__class__.__name__}: Added {color}{printable(domain)}\033[0m to alarms")
 
     def flag_malformed(self, domain: str) -> bool:
-        """Alarm on ``domain`` because one of its query names has non-DNS characters.
+        """Alarm on ``domain`` because the predetector flagged one of its lines.
 
-        The malformed-name rule of the wartime loop (``run_wartime``): such
-        lines never reach ``detect()``, but every detector counts as having
-        flagged their registered domain. Allowlisted domains never alarm.
+        ``rules.predetector.mode: predetector`` in the wartime loop
+        (``run_wartime``): a line with a feature from ``alarm_on`` (by default
+        a query name with non-DNS characters) never reaches ``detect()``, but
+        every detector counts as having flagged its registered domain.
+        Allowlisted domains never alarm.
 
         Returns:
             bool: True if the domain was newly flagged.
@@ -252,7 +256,7 @@ class Detector(ABC):
             "false_negatives_list": list(fn),
             "tunneling_domains": list(tunneling_domains),
             "unique_allowlist": list(self.allowlist - global_allowlist),
-            # Alarms raised by the malformed-name rule instead of detect() (part of alarms_raised).
+            # Alarms raised by the predetector instead of detect() (part of alarms_raised).
             "rule_alarms": sorted(self.rule_alarms - self.allowlist),
             "rule_alarm_count": len(self.rule_alarms - self.allowlist),
             # Performance metrics

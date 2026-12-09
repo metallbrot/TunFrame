@@ -45,7 +45,9 @@ from typing import Callable, Iterable, Optional
 import dns.rdatatype
 import pyppmd
 
-from detection.detector_base.feature_extraction import _EXTRACT, json_safe_get, is_response, registered_domain
+from detection.detector_base.feature_extraction import (
+    _EXTRACT, ascii_lower, is_raw_qname, json_safe_get, is_response, registered_domain, wire_bytes,
+)
 
 # Assumed timing resolution of the attacker (§5.3: median jitter 32 ms, a quarter of clients < 10 ms).
 TIME_RESOLUTION_NS = 10_000_000
@@ -313,7 +315,7 @@ def query_name(qname: str, case: str) -> str:
     if case == CASE_KEEP:
         name = qname
     elif case == CASE_LOWER:
-        name = _EXTRACT(qname).subdomain.lower()
+        name = ascii_lower(_EXTRACT(qname).subdomain)   # DNS case is ASCII only; other bytes keep their value
     else:
         raise ValueError(f"unknown case mode {case!r}")
     if name.startswith((".", "\\")) or name.endswith(".") or ".." in name:
@@ -484,7 +486,14 @@ class PaxsonWindow:
         self._groups.setdefault((query.client, domain), []).append((query, leaked_mask))
 
     def add_event(self, event: dict, qname: str, domain: str, leaked_mask: int) -> None:
-        """Add a DNS-collector event (responses are ignored)."""
+        """Add a DNS-collector event (responses are ignored).
+
+        A name restored by ``restore_raw_names()`` (one character per wire
+        byte) is turned into the form the streams encode (UTF-8 with
+        ``surrogateescape``), so the stream holds exactly the wire bytes.
+        """
+        if isinstance(qname, str) and is_raw_qname(event):
+            qname = wire_bytes(qname, True).decode("utf-8", "surrogateescape")
         query = query_from_event(event, qname)
         if query is not None:
             self.add(query, domain, leaked_mask)

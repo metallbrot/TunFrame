@@ -10,7 +10,10 @@ from detection import evaluate as ev
 from detection import report_charts
 from detection.detector_base.detector_base import Detector
 from detection.reporting import summarize_detectors
+from detection.predetector import Rules
 from tests.helpers import FlagTunnel, Never, Recorder, evt, gen, resp, wartime
+
+PREDETECTOR = Rules(mode="predetector")
 
 
 def test_tunnel_counts_are_queries_and_responses():
@@ -125,16 +128,17 @@ def test_malformed_names_are_dropped_and_recorded_per_domain():
 
 
 def test_non_dns_characters_alarm_for_every_detector_in_wartime():
-    """Non-ASCII, U+FFFD, control characters, spaces, collector escapes and '*' raise an alarm on the
-    registered domain and never reach detect(); allowlisted domains never alarm. Underscore names and
-    long labels reach detect(); empty labels and names without a registered domain are dropped."""
+    """Regression (rules.predetector.mode: predetector, default alarm_on): non-ASCII, U+FFFD, control
+    characters, spaces, backslashes and '*' raise an alarm on the registered domain and never reach
+    detect(); allowlisted domains never alarm. Underscore names and long labels reach detect(); empty
+    labels and names without a registered domain are dropped."""
     names = ['t\u00e4.tunnel.com', 'x\ufffdy.other.org', 'c\x01d.third.net', 'a b.fourth.io', 'a\\200b.fifth.de',
              '*.sixth.com', 'q\u00fc.allowed.com', '_dmarc.example.com', 'a' * 70 + '.example.com',
              'a..b.example.com', 'localhost']
     dets = [Recorder(), Recorder()]
     for d in dets:
         d.allowlist = {'allowed.com'}
-    out = wartime(dets, gen([evt(n) for n in names]), stop_when_all_detected=False)
+    out = wartime(dets, gen([evt(n) for n in names]), stop_when_all_detected=False, rules=PREDETECTOR)
     results, counts = out[0], out[5]
     flagged = {'tunnel.com', 'other.org', 'third.net', 'fourth.io', 'fifth.de', 'sixth.com'}
     for r in results:
@@ -162,7 +166,7 @@ def test_peacetime_drops_non_dns_names_without_alarm():
         ev.peacetime_stop_event.set()
         while True:
             yield None
-    ev.run_peacetime([det], lines(), set())
+    ev.run_peacetime([det], lines(), set(), rules=PREDETECTOR)
     assert det.alarms == set()
     assert det.seen == ['ok.example.com']
 
