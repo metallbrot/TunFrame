@@ -12,11 +12,21 @@ results/<name>_<timestamp>/
 ├── exfil-server.log      # DNSExfiltrator server output of the run (copied at the end), if any
 ├── exfil-client.log      # DNSExfiltrator client output of the run (copied at the end), if any
 ├── configs/<window>.json # full results of one window
+├── captures/<window>.pcap # DNS traffic of the window (and peacetime.pcap), with output.capture_pcaps
 ├── charts/*.png          # bars and heatmaps per metric, recall vs. FPR, sweeps; light and -dark
 └── report.html           # static report with the charts and the tables behind them
 ```
 
 Window files in `configs/` are named after the window: `benign_only.json`, one per tunnel replay (`tunnel_replay.json` for a single pcap, otherwise the names from `traffic.tunnel.pcaps`, by default `tunnel_replay_<pcap name>.json`), one per DNSExfiltrator configuration (`baseline.json`, `<sweep>_<parameter>_<value>.json`, `<profile>.json`), or `wartime.json` for a run without any tunnel source.
+
+### Traffic captures
+
+With `output.capture_pcaps: true`, `captures/` holds one pcap per window (named like its window file) and `peacetime.pcap`: the DNS traffic (port 53) the collector sniffs during that window, recorded with one tcpdump per interface in the pcap-replayer container and merged by timestamp:
+
+- `replay0`: the benign replay and the tunnel replay as tcpreplay sent them, with the timing of the replay,
+- the resolver's `client-network` interface: live tools (the DNSExfiltrator client's queries and the resolver's responses).
+
+The resolver's recursion (`internet` network) is not part of it, as the collector's keeplist drops it too. The files are classic pcap with Ethernet headers and nanosecond timestamps, so Wireshark reads them and tcpreplay can replay them. A window skipped after its start keeps the capture up to that point. If the two interfaces' link types differ, the files are kept apart as `<window>.replay0.pcap` and `<window>.client.pcap`. Captures of long windows can be large.
 
 A run that fails or is interrupted after setup still gets `run.json` with status `failed` or `interrupted`; windows that never started are listed with their reason.
 
@@ -31,7 +41,7 @@ Replaced atomically, so the dashboard can read it while the run is going. Main f
 | `phase`, `phase_detail`, `progress` | Current phase (`setup`, `peacetime`, `wartime`, `done`) and progress line |
 | `planned_configs` | All windows in run order |
 | `config_groups` | Group of every window: `Benign-only`, `Tunnel replay`, `Baseline`, the sweep name, or `Profiles`, with the sweep parameter and value |
-| `configs` | One entry per finished window: status, reason, file, start and end, `dataset_statistics` (without the detail lists `paxson_groups` and `dropped_names`, which stay in the window file; `paxson_group_count` and `dropped_domains` give their size), `wartime_end`, and a per-detector summary (main metrics, `fp_domains_per_hour`, `allowlist_size`, `total_alarms`, up to ten falsely flagged domains) |
+| `configs` | One entry per finished window: status, reason, file, start and end, `dataset_statistics` (without the detail lists `paxson_groups` and `dropped_names`, which stay in the window file; `paxson_group_count` and `dropped_domains` give their size), `wartime_end`, and a per-detector summary (main metrics, `fp_domains_per_hour`, `allowlist_size`, `total_alarms`, up to ten falsely flagged domains; in the benign-only window also `fpr_global_allowlist`, `fp_global_allowlist`, `fpr_no_allowlist`, `fp_no_allowlist`) |
 | `current` | The running window: name, index, parameters, log offsets |
 | `warnings` | Warnings shown above the run in the dashboard (e.g. a missing pcap), each with `time` and `text` |
 | `timing` | `replay_duration`, `dnsexfiltrator_duration`, `wartime_duration` (each `null` with `until_finished`), `peacetime_duration`, `benign_only_duration`, in seconds |

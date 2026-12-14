@@ -12,7 +12,7 @@ TunFrame runs an isolated DNS environment in Docker ([`docker/docker-compose.yml
 | `root-simulator` | `essential` | BIND server standing in for the root: forwards the tunnel domains to the TLD server | `10.5.5.5` (`internet`) |
 | `tld-simulator` | `essential` | BIND server standing in for the TLD: forwards the tunnel domains to the tunnel server | `10.10.10.10` (`internet`), `192.168.1.1` (`server-network`) |
 | `dnscollector` | `essential` | [DNS-collector](https://github.com/dmachard/DNS-collector) on the resolver's network stack; writes every query and response the resolver sees as one JSON line to `docker/dns-collector/logs/dnslogs.json`, with the query name's bytes (`extract` transform) and its `suspicious` flags (thresholds in `docker/dns-collector/config/config.yml`) | shares `resolver` |
-| `pcap-replayer` | `essential` | `tcpreplay` on a dummy interface `replay0` in the resolver's network stack; replays the benign and tunnel pcaps from `traffic.pcap_path` (mounted at `/app`) | shares `resolver` |
+| `pcap-replayer` | `essential` | `tcpreplay` on a dummy interface `replay0` in the resolver's network stack; replays the benign and tunnel pcaps from `traffic.pcap_path` (mounted at `/app`); with `output.capture_pcaps` it also records each window's DNS traffic with `tcpdump` on `replay0` and the client-network interface | shares `resolver` |
 | `dnsexfiltrator-client` | `dnsexfiltrator` | Exfiltration client, see [DNSExfiltrator](dnsexfiltrator.md) | `172.16.40.40` (`client-network`) |
 | `dnsexfiltrator-server` | `dnsexfiltrator` | Exfiltration server, the authoritative end of the tunnel domains | `192.168.4.4` (`server-network`) |
 

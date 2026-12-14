@@ -116,12 +116,16 @@ tr.group-row .small { text-transform:none; letter-spacing:0; }
 /* charts */
 .chart { position:relative; width:100%; min-height:40px; }
 .chart svg { display:block; width:100%; overflow:visible; }
+/* Charts with more categories than fit: full width per category, scrolled sideways. */
+.chart-scroll { overflow-x:auto; overflow-y:hidden; padding-bottom:4px; }
+.chart .chart-scroll > svg { width:auto; max-width:none; }
 .chart text { fill:var(--ink-2); font-size:11px; }
 .chart .empty { fill:var(--muted); }
 .legend { display:flex; flex-wrap:wrap; gap:2px 14px; margin:0 0 6px; color:var(--ink-2); font-size:12px; }
 .tip { position:absolute; pointer-events:none; z-index:3; background:var(--surface-2); color:var(--ink); border:1px solid var(--ring);
-  border-radius:6px; padding:6px 8px; font-size:12px; box-shadow:0 2px 10px rgba(0,0,0,.25); white-space:nowrap; display:none; }
-.tip .tip-head { color:var(--ink-2); margin-bottom:2px; }
+  border-radius:6px; padding:6px 8px; font-size:12px; box-shadow:0 2px 10px rgba(0,0,0,.25); white-space:nowrap; display:none;
+  max-width:min(420px, 95%); }
+.tip .tip-head { color:var(--ink-2); margin-bottom:2px; white-space:normal; overflow-wrap:anywhere; }
 .tip .tip-row { display:flex; gap:10px; justify-content:space-between; }
 button.link { font:inherit; font-size:12px; background:none; border:0; padding:2px 0; color:var(--ink-2); text-decoration:underline; cursor:pointer; }
 .compare-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:4px 0 10px; }

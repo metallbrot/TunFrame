@@ -24,11 +24,11 @@ traffic:
   benign:
     enabled: true
     pcap: "benign.pcap"
-    pps: 20
+    pps: 0                     # 0 = original timing (recommended, see README "Replay speed")
   tunnel:
     replay: false              # replay the pcap in its own window, before the DNSExfiltrator configs
     pcap: "tunneling.pcap"
-    pps: 0
+    pps: 0                     # 0 = original timing (recommended)
     tunneling_domains: ["tunnel.com"]   # replay only: the tunnel domains in the pcap (ground truth)
     # Several pcaps, one window each (instead of pcap + tunneling_domains):
     # pcaps:
@@ -37,7 +37,7 @@ traffic:
     #   - pcap: "dnscat2.pcap"
     #     tunneling_domains: ["example.com"]
     #     name: "dnscat2"         # window name (default tunnel_replay_<file stem>)
-    #     pps: 100                # optional, default traffic.tunnel.pps
+    #     pps: 100                # optional, default traffic.tunnel.pps (original timing recommended)
     expansion_factor: 1.6      # tunnel replay window only
 
 dnsexfiltrator:
@@ -83,3 +83,4 @@ metrics:
 
 output:
   logdir: "./results/"
+  capture_pcaps: false         # write each window's DNS traffic to captures/<window>.pcap

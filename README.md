@@ -41,6 +41,8 @@ Then:
 4. Optionally provide a global allowlist, e.g. the Tranco list in `allowlists/`.
 5. Edit `config.yaml` (see [Configuration](documentation/configuration.md)).
 
+**Replay speed:** keep `traffic.benign.pps` and `traffic.tunnel.pps` unset (or `0`), so tcpreplay replays every pcap with its original timing. A fixed packet rate erases the timing of the capture (bursts, pauses, query–response gaps) that timing-based detectors and the Paxson bound measure, and changes how much traffic a window holds, so per-hour figures such as FP / h no longer describe the original traffic. Use `pps` only to speed up a quick functional test, not for results (see [Replay speed](documentation/configuration.md#replay-speed)).
+
 ## Running
 
 ```bash

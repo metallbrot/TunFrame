@@ -46,7 +46,7 @@ Lines of allowlisted domains never reach a detector. Do not allowlist a tunnelin
 | `traffic.pcap_path` | path | Directory with all pcap files, mounted into the replayer | `./pcaps` |
 | `traffic.benign.enabled` | bool | Replay benign DNS traffic | `false` |
 | `traffic.benign.pcap` | string | File name of the benign pcap in `pcap_path` | — |
-| `traffic.benign.pps` | int | Replay rate in packets per second; unset or `0` keeps the original timing | original timing |
+| `traffic.benign.pps` | int | Replay rate in packets per second; unset or `0` keeps the original timing. Leave it unset: see [Replay speed](#replay-speed) | original timing |
 
 ### Tunnel traffic
 
@@ -55,7 +55,7 @@ Lines of allowlisted domains never reach a detector. Do not allowlist a tunnelin
 | `traffic.tunnel.replay` | bool | Replay the tunnel pcap(s), each in its own window, after the benign-only window and before the DNSExfiltrator configurations. Can be combined with DNSExfiltrator | `false` |
 | `traffic.tunnel.pcaps` | list | Several tunnel pcaps, one window each, in this order (see below). Use either this list or `pcap` with `tunneling_domains` | — |
 | `traffic.tunnel.pcap` | string | File name of a single tunnel pcap; its window is named `tunnel_replay` | — |
-| `traffic.tunnel.pps` | int | Replay rate in packets per second (default for every entry of `pcaps`) | original timing |
+| `traffic.tunnel.pps` | int | Replay rate in packets per second (default for every entry of `pcaps`). Leave it unset: see [Replay speed](#replay-speed) | original timing |
 | `traffic.tunnel.tunneling_domains` | list of strings | The tunnel domains contained in the single `pcap`: the ground truth of its window. Required with `replay` and `pcap`, ignored without `replay` (a log line says so). Never used for the resolver configuration | `[]` |
 | `traffic.tunnel.expansion_factor` | number | Ratio of encoded query characters to payload bytes of the replayed tunnel, used to estimate its net volume (tunnel replay windows only; default for every entry of `pcaps`) | `1` |
 
@@ -79,10 +79,19 @@ traffic:
       - pcap: "dnscat2.pcap"
         tunneling_domains: ["example.com"]
         name: "dnscat2"
-        pps: 100
 ```
 
 Each tunneling domain must be a registered domain (eTLD+1 per the ICANN section of the Public Suffix List; private suffixes such as `duckdns.org` do not count), e.g. `example.co.uk`, not `tunnel.example.co.uk`.
+
+### Replay speed
+
+Keep every `pps` unset (or `0`): tcpreplay then sends each pcap with its original timing. A fixed `pps` sends every packet at the same interval, which
+
+- erases the timing of the capture (bursts, pauses, the gap between query and response) that timing-based detectors and the timing part of the Paxson bound measure,
+- changes the traffic rate, so a window of a given duration holds more or less traffic than the capture did in that time, and FP / h and every per-hour or per-second figure no longer describe the original traffic,
+- shifts benign and tunnel traffic against each other when their rates differ.
+
+Use `pps` only to shorten a long replay for a quick functional test, not for results.
 
 ### DNSExfiltrator
 
@@ -147,6 +156,7 @@ The thresholds of the collector's features (`long_domain`, `large_packet`, `unco
 | Key | Type | Description | Default |
 | --- | --- | --- | --- |
 | `output.logdir` | path | Directory for the run directories | `results` |
+| `output.capture_pcaps` | bool | Write each window's DNS traffic (benign and tunnel replays plus live tools, merged) to `captures/<window>.pcap`, see [Output](output.md#traffic-captures) | `false` |
 
 ## Validation
 
@@ -223,7 +233,6 @@ traffic:
   benign:
     enabled: true
     pcap: "benign.pcap"
-    pps: 20
   tunnel:
     replay: false
 

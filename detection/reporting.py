@@ -38,6 +38,9 @@ SUMMARY_KEYS = (
     "runtime", "avg_process_time_ms", "processed_lines",
     "fp_domains_per_hour", "allowlist_size", "total_alarms", "rule_alarm_count",
 )
+# Copied only where present (benign-only window): the same detector with the global allowlist
+# only and without allowlist (detection/evaluate.py, allowlist_shadows()).
+VARIANT_SUMMARY_KEYS = ("fpr_global_allowlist", "fp_global_allowlist", "fpr_no_allowlist", "fp_no_allowlist")
 # Per-group and per-name details stay in the window file (configs/); run.json, which the dashboard
 # polls, keeps only their size.
 DETAIL_STATISTICS = ("paxson_groups", "dropped_names")
@@ -78,6 +81,7 @@ def summarize_detectors(results) -> list:
     for result in results or []:
         row = {"detector": result.get("detector_name", "unknown")}
         row.update({key: result.get(key) for key in SUMMARY_KEYS})
+        row.update({key: result[key] for key in VARIANT_SUMMARY_KEYS if key in result})
         row["false_positives_sample"] = sorted(result.get("false_positives_list") or [])[:FALSE_POSITIVE_SAMPLE]
         summary.append(row)
     return summary
@@ -182,6 +186,17 @@ class RunReport:
         if now - self._last_progress_write >= self.PROGRESS_INTERVAL:
             self._last_progress_write = now
             self._write()
+
+    def capture_file(self, window: str) -> Path:
+        """Return an unused path for a window's traffic capture (``captures/<window>.pcap``)."""
+        captures = self.dir / "captures"
+        captures.mkdir(exist_ok=True)
+        path = captures / f"{slug(window)}.pcap"
+        suffix = 2
+        while path.exists():
+            path = captures / f"{slug(window)}-{suffix}.pcap"
+            suffix += 1
+        return path
 
     def config_file(self, config_name: str) -> Path:
         """Return an unused results path for a configuration."""

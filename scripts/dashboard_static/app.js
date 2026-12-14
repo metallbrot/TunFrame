@@ -26,6 +26,10 @@ const METRICS = [
 // needs finished tunnel configurations. tunnel_fpr: mean FPR over them; change: tunnel minus benign.
 const BENIGN_COLUMNS = [
   {key: "fpr", label: "FPR benign-only", fmt: v => fmtFpr(v), lower: true, meter: true},
+  {key: "fpr_global_allowlist", label: "FPR global AL", fmt: v => fmtFpr(v), lower: true,
+   title: "FPR of a copy of the detector that saw the same lines with the global allowlist only (no peacetime alarms)"},
+  {key: "fpr_no_allowlist", label: "FPR no AL", fmt: v => fmtFpr(v), lower: true,
+   title: "FPR of a copy of the detector that saw the same lines without any allowlist"},
   {key: "tunnel_fpr", label: "FPR with tunnel", fmt: v => fmtFpr(v), lower: true, tunnel: true,
    title: "mean FPR over the finished tunnel configurations"},
   {key: "change", label: "Change", fmt: v => (v > 0 ? "+" : "") + fmtFpr(v), lower: true, tunnel: true,

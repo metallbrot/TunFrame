@@ -138,6 +138,14 @@ def test_subdomain_case_setting():
         main.config_subdomain_case({'global': {'subdomain_case': 'random'}})
 
 
+def test_capture_pcaps_setting():
+    assert main.unknown_config_keys({'output': {'logdir': 'results', 'capture_pcaps': True}}) == []
+    assert (main.parse_capture_pcaps(None), main.parse_capture_pcaps(True)) == (False, True)
+    for bad in ('yes', 1):
+        with pytest.raises(ValueError):
+            main.parse_capture_pcaps(bad)
+
+
 def test_paxson_compressors_setting():
     assert main.config_paxson_compressors({}) == ('deflate', 'bzip2', 'ppmd')
     assert main.unknown_config_keys({'metrics': {'paxson': {'compressors': ['ppmd']}}}) == []

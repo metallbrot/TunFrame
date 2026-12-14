@@ -148,6 +148,11 @@ def _legend(fig, t, ncol: int) -> None:
                handlelength=1.0, fontsize=9)
 
 
+# Widest chart in inches (150 dpi: 9000 px). Below it every window gets the room its label needs;
+# the report shows wider charts at full size in a card that scrolls sideways.
+MAX_FIG_W = 60.0
+
+
 def _config_labels(ax, labels, fig_w, n) -> None:
     rotate = n > 1 and max(len(label) for label in labels) * 0.075 > fig_w / n
     ax.set_xticks(range(n))
@@ -160,7 +165,7 @@ def _grouped_bars(plt, t, configs, detectors, key, path, y_formatter=None, ylim=
     import numpy as np
 
     n_cfg, n_det = len(configs), len(detectors)
-    fig_w = max(6.0, min(12.0, 1.2 + n_cfg * (0.25 * n_det + 0.5)))
+    fig_w = max(6.0, min(MAX_FIG_W, 1.2 + n_cfg * (0.25 * n_det + 0.5)))
     fig, ax = _figure(plt, t, fig_w, 3.8)
     width = min(0.8 / max(n_det, 1), 0.22)
     x = np.arange(n_cfg)
@@ -192,7 +197,7 @@ def _heatmap(plt, t, configs, detectors, key, path) -> None:
     ramp = HEAT[::-1] if t["suffix"] else HEAT
     cmap = ListedColormap(ramp)
     cmap.set_bad(t["surface2"])
-    fig_w = max(5.5, min(12.0, 2.0 + 0.75 * len(configs)))
+    fig_w = max(5.5, min(MAX_FIG_W, 2.0 + 0.75 * len(configs)))
     fig, ax = _figure(plt, t, fig_w, 1.4 + 0.42 * len(detectors))
     ax.yaxis.grid(False)
     ax.spines["bottom"].set_visible(False)
@@ -207,7 +212,7 @@ def _heatmap(plt, t, configs, detectors, key, path) -> None:
         ax.text(c, r, text, ha="center", va="center", fontsize=8, color=ink)
     _config_labels(ax, [c["name"] for c in configs], fig_w, len(configs))
     ax.set_yticks(range(len(detectors)))
-    ax.set_yticklabels(detectors, fontsize=9)
+    ax.set_yticklabels([d if len(d) <= 28 else d[:27] + "…" for d in detectors], fontsize=9)
     bar = fig.colorbar(image, ax=ax, fraction=0.04, pad=0.01)
     bar.outline.set_visible(False)
     bar.ax.tick_params(colors=t["muted"], labelcolor=t["ink2"], length=0, labelsize=8)
@@ -315,7 +320,11 @@ def _sweep_chart(plt, t, sweep, configs_by_name, detectors, path) -> bool:
             ax.plot(xs, ys, color=t["series"][i], linewidth=2, marker="o", markersize=6,
                     markeredgecolor=t["surface"], markeredgewidth=1.5, label=det if key == "f1" else None)
         ax.set_xticks(xs)
-        ax.set_xticklabels([(s if len(s) <= 18 else "…" + s[-17:]) for s in (str(v) for v, _ in points)], fontsize=9)
+        labels = [(s if len(s) <= 18 else "…" + s[-17:]) for s in (str(v) for v, _ in points)]
+        # Label only every n-th value once they would overlap (each panel is about 3.6 in wide).
+        need, slot = max(map(len, labels)) * 0.075 + 0.15, 3.6 / max(len(labels) - 1, 1)
+        every = next((k for k in (1, 2, 3, 4, 5, 10, 20, 50) if k * slot >= need), 100)
+        ax.set_xticklabels([s if i % every == 0 else "" for i, s in enumerate(labels)], fontsize=9)
         if ylim:
             ax.set_ylim(*ylim)
         else:
@@ -431,7 +440,7 @@ h1 { font-size:22px; margin:8px 0 4px; } h2 { font-size:13px; letter-spacing:.08
 .sub { color:var(--ink-2); margin:0 0 12px; }
 .card { background:var(--surface); border:1px solid var(--ring); border-radius:8px; padding:14px; margin:12px 0; overflow-x:auto; }
 .charts { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 520px), 1fr)); gap:12px; }
-.charts .card { margin:0; }
+.charts .card { margin:0; min-width:0; }
 .charts.wide { grid-template-columns:minmax(0, 1fr); }
 table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
 th, td { text-align:right; padding:4px 8px; border-bottom:1px solid var(--grid); white-space:nowrap; }
@@ -523,9 +532,15 @@ def _status(status: str) -> str:
     return f'<span class="status-{html.escape(status)}">{icon} {html.escape(status)}</span>'
 
 
+# Charts wider than this (CSS px) are shown at full size and scroll inside their card,
+# instead of shrinking their labels below legibility.
+SCROLL_WIDTH = 1170
+
+
 def _img(base: str, alt: str, width=None) -> str:
     e = html.escape
-    size = f" style='width:{width}px'" if width else ""
+    size = (f" style='width:{width}px;max-width:none'" if width and width > SCROLL_WIDTH
+            else f" style='width:{width}px'" if width else "")
     return (f"<img class='dark' src='{e(base)}-dark.png' alt='{e(alt)}' loading='lazy'{size}>"
             f"<img class='light' src='{e(base)}.png' alt='{e(alt)}' loading='lazy'{size}>")
 
@@ -551,6 +566,7 @@ def _benign_section(benign: dict, completed: list, detectors: list, swatch) -> s
         parts.append(f"<p class='sub'>{stats['tunnel_queries']} queries to tunneling domains were seen in this window; "
                      "they count as tunnel traffic, not as false positives.</p>")
     parts.append("<table><tr><th class='l'>Detector</th><th>FPR benign-only</th>"
+                 "<th>FPR global allowlist</th><th>FPR no allowlist</th>"
                  + ("<th>FPR with tunnel</th><th>Change</th>" if with_tunnel else "")
                  + "<th>FP domains</th><th>TN domains</th><th>FP / h</th><th>Allowlist</th><th class='l'>False alarms</th></tr>")
     for r in rows:
@@ -561,12 +577,15 @@ def _benign_section(benign: dict, completed: list, detectors: list, swatch) -> s
         more = (r.get("fp") or 0) - len(sample)
         per_hour = r.get("fp_domains_per_hour")
         parts.append(f"<tr><td class='l'>{swatch(d)}{e(d)}</td><td>{_fmt(r.get('fpr'), 5)}</td>"
+                     f"<td>{_fmt(r.get('fpr_global_allowlist'), 5)}</td><td>{_fmt(r.get('fpr_no_allowlist'), 5)}</td>"
                      + (f"<td>{_fmt(tunnel_fpr, 5)}</td><td>{'–' if change is None else f'{change:+.5f}'}</td>" if with_tunnel else "")
                      + f"<td>{r.get('fp', '–')}</td><td>{r.get('tn', '–')}</td>"
                      f"<td>{'–' if per_hour is None else f'{per_hour:.1f}'}</td><td>{r.get('allowlist_size', '–')}</td>"
                      f"<td class='l'>{e(', '.join(sample)) or 'none'}{f' (+{more} more)' if more > 0 else ''}</td></tr>")
     parts.append("</table><p class='sub'>Benign traffic only, after peacetime and with the same "
                  "allowlists as the tunnel windows, so every alarm is a false positive. "
+                 "FPR global allowlist / no allowlist: a copy of the same detector that saw the same lines "
+                 "with the global allowlist only (without its peacetime alarms) / without any allowlist. "
                  + ("FPR with tunnel: mean over the finished tunnel configurations; Change: with tunnel minus "
                     "benign-only. " if with_tunnel else "")
                  + f"Full false-alarm lists: <a href='{e(benign.get('file') or '')}'>{e(benign.get('file') or '')}</a>.</p></div>")

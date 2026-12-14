@@ -11,6 +11,7 @@ TunFrame/
 │   ├── dns_config_generator.py    # BIND configs and rndc keys from the templates
 │   └── templates/                 # resolver, root and TLD named.conf templates
 ├── detection/
+│   ├── capture.py                 # Merges the per-interface traffic captures of a window
 │   ├── evaluate.py                # Detector loading, peacetime and wartime loops, allowlists
 │   ├── exfil_payload.py           # Decodes DNSExfiltrator traffic: init, data, dilution, net volume
 │   ├── paxson_bound.py            # Paxson bound: upper bound on the bytes tunnel queries can carry
@@ -29,7 +30,7 @@ TunFrame/
 │   ├── dnsexfiltrator-server/     # Server image; volume/ holds the server script
 │   ├── dnsexfiltrator-tests/      # Protocol test suites for the tool
 │   ├── dns-collector/             # Collector config; logs/ holds dnslogs.json
-│   └── pcap-replayer/             # tcpreplay image
+│   └── pcap-replayer/             # tcpreplay and tcpdump image
 ├── documentation/                 # This documentation
 ├── tests/                         # pytest suite (no Docker needed)
 └── scripts/
@@ -50,7 +51,7 @@ The suite runs without Docker. Run it after every change to `main.py`, `detectio
 | Module | Covers |
 | --- | --- |
 | `test_detector_base.py` | Confusion counts, leakage volumes, allowlist, `reset()`, feature helpers |
-| `test_wartime_evaluation.py` | Peacetime and wartime evaluation, stop reasons, malformed names, subdomain case |
+| `test_wartime_evaluation.py` | Peacetime and wartime evaluation, stop reasons, malformed names, subdomain case, FPR without allowlist |
 | `test_rules.py` | Lossless query names, protocol filter and domain block (`tunnel_blocked`), suspicious features and the predetector modes |
 | `test_log_reader.py` | Collector log reader, timer and transfer-complete window ends |
 | `test_config.py` | `config.yaml` validation: DNSExfiltrator configurations, durations, replays, pcaps |
@@ -58,6 +59,7 @@ The suite runs without Docker. Run it after every change to `main.py`, `detectio
 | `test_docker_commands.py` | Container commands and the generated BIND configuration (Docker is mocked) |
 | `test_exfil_volume.py` | DNSExfiltrator net volume, ULV/DLV shares, Paxson bound per window |
 | `test_paxson_bound.py` | The Paxson bound itself (`detection/paxson_bound.py`) |
+| `test_capture.py` | Merging the per-interface traffic captures (`detection/capture.py`) |
 | `test_run_report.py` | Run directory, `run.json`, `run.log`, charts, `report.html`, metrics, dashboard controls |
 | `test_dashboard.py` | Dashboard server: run listing, control endpoint protection, log chunks |
 | `test_wartime_wiring.py` | Order of the Docker orchestration steps in `main.py`, checked on its source |

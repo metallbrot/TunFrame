@@ -211,3 +211,53 @@ def test_benign_only_window_counts_every_alarm_as_false_positive():
              'planned_configs': ['benign_only', 'cfg']}
     assert [c['name'] for c in report_charts._completed(state)] == ['cfg']
     assert report_charts._benign_window(state)['name'] == 'benign_only'
+
+
+class FlagAll(Detector):
+    """Flags every registered domain it sees."""
+
+    def detect(self, logline):
+        self.alarms.add(main.get_registered_domain(logline))
+
+
+def test_allowlist_variants_report_the_fpr_without_and_with_the_global_allowlist():
+    det = FlagAll()
+    det.allowlist = {'peace.org', 'global.org'}  # peacetime alarm plus the global allowlist
+    shadows, plan = ev.allowlist_shadows([det], {'global.org'})
+    assert len(shadows) == 2 and det.allowlist == {'peace.org', 'global.org'}
+    lines = gen([evt('a.peace.org'), evt('a.global.org'), evt('a.other.org'), evt('a.quiet.net')])
+    results = wartime([det] + shadows, lines, tunnel=set())[0]
+    main_results = results[:1]
+    ev.attach_allowlist_variants(main_results, results[1:], plan)
+    r = main_results[0]
+    # Each copy flags every domain it inspects, so the FP counts differ only by the allowlisted
+    # domains: 2 with both lists, 3 with the global list only, 4 without any.
+    assert (r['fp'], r['fp_global_allowlist'], r['fp_no_allowlist']) == (2, 3, 4)
+    assert r['fpr_no_allowlist'] == 1.0
+    assert r['allowlist_variants']['global_allowlist']['allowlist_size'] == 1
+    assert sorted(r['allowlist_variants']['no_allowlist']['false_positives_list']) == [
+        'global.org', 'other.org', 'peace.org', 'quiet.net']
+    summary = summarize_detectors(main_results)[0]
+    assert summary['fpr_global_allowlist'] == pytest.approx(0.75)
+
+
+def test_allowlist_variants_reuse_the_detector_when_the_allowlist_is_the_same():
+    det = FlagAll()
+    det.allowlist = {'global.org'}  # no peacetime alarms
+    shadows, plan = ev.allowlist_shadows([det], {'global.org'})
+    assert len(shadows) == 1 and plan == [{'no_allowlist': 0, 'global_allowlist': -1}]
+    shadows, plan = ev.allowlist_shadows([FlagAll()], set())  # nothing allowlisted at all
+    assert shadows == [] and plan == [{'no_allowlist': -1, 'global_allowlist': -1}]
+    # Other windows carry no variant keys into run.json.
+    assert 'fpr_no_allowlist' not in summarize_detectors([FlagAll().evaluate(set(), set(), 0, 0, set())])[0]
+
+
+def test_allowlist_variants_survive_a_detector_that_cannot_be_copied():
+    det = FlagAll()
+    det.allowlist = {'x.org'}
+    det.lock = __import__('threading').Lock()  # not copyable
+    shadows, plan = ev.allowlist_shadows([det], set())
+    assert shadows == [] and plan == [{'no_allowlist': None, 'global_allowlist': None}]
+    results = [det.evaluate(set(), {'x.org'}, 1, 0, set())]
+    ev.attach_allowlist_variants(results, [], plan)
+    assert results[0]['fpr_no_allowlist'] is None and results[0]['allowlist_variants']['no_allowlist'] is None

@@ -32,6 +32,7 @@ import shutil
 import filecmp
 import copy
 import signal
+import tempfile
 
 # Suppress sklearn version warnings
 warnings.filterwarnings('ignore', category=UserWarning, module='sklearn')
@@ -40,7 +41,7 @@ warnings.filterwarnings('ignore', category=UserWarning, module='sklearn')
 PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from detection.evaluate import load_detectors, run_peacetime, run_wartime, generate_allowlists, save_results, load_global_allowlist, wartime_stop_event, transfer_complete_event, request_wartime_stop, reset_wartime_stop, peacetime_stop_event, peacetime_done, cfg_safe_get, format_duration, finish_window, clear_window_finish
+from detection.evaluate import load_detectors, run_peacetime, run_wartime, generate_allowlists, save_results, load_global_allowlist, allowlist_shadows, attach_allowlist_variants, wartime_stop_event, transfer_complete_event, request_wartime_stop, reset_wartime_stop, peacetime_stop_event, peacetime_done, cfg_safe_get, format_duration, finish_window, clear_window_finish
 from detection.detector_base.readfile import readjson, log_end_offset
 from detection.detector_base.feature_extraction import normalize_name, normalize_tunneling_domains, get_registered_domain, parse_subdomain_case
 from config.dns_config_generator import generate_all_configs, BIND_SERVERS, RNDC_CONTAINER_KEY_PATH
@@ -50,6 +51,7 @@ from detection.exfil_payload import DNSExfilPayload
 from detection.predetector import RulesSuspicious, parse_rules
 from detection.paxson_bound import PaxsonWindow, parse_compressors, window_case
 from detection.report_charts import build_report, fmt_bytes
+from detection.capture import merge_pcaps
 
 CONFIG_PATH = PROJECT_ROOT / "config.yaml"
 DOCKER_PATH = PROJECT_ROOT / "docker"
@@ -375,6 +377,105 @@ def managed_replay_packets_sent(label: str) -> int:
     )
     match = re.search(r"Actual:\s+(\d+)\s+packets", res.stdout or "")
     return int(match.group(1)) if match else 0
+
+
+# ---------------------------------------------------------------------------
+# Traffic capture (output.capture_pcaps)
+#
+# One tcpdump per interface runs in the replayer container, which shares the
+# resolver's network stack: replay0 (the benign and tunnel replays) and the
+# resolver's client-network interface (live tools such as DNSExfiltrator). These
+# are the two the collector sniffs; the resolver's recursion on the internet
+# interface is left out, as the collector's keeplist drops it. At the end of a
+# window both files are copied to the host and merged by timestamp into
+# captures/<window>.pcap (detection/capture.py).
+# ---------------------------------------------------------------------------
+CAPTURE_DIR = "/tmp/tunframe-captures"
+RESOLVER_CLIENT_IP = "172.16.0.2"
+CAPTURE = {"enabled": False, "window": None}
+
+
+def parse_capture_pcaps(value) -> bool:
+    """Validate ``output.capture_pcaps``: unset means ``False``."""
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise ValueError(f"output.capture_pcaps must be true or false, not {value!r}")
+    return value
+
+
+def capture_command() -> str:
+    """Shell command that runs both tcpdumps until they get SIGTERM (``capture_stop()``)."""
+    d = CAPTURE_DIR
+    # -Z root: Ubuntu's tcpdump would otherwise drop to its own user and could not write the files.
+    tcpdump = "tcpdump -n -U -s 0 -Z root --time-stamp-precision=nano"
+    client_ip = RESOLVER_CLIENT_IP.replace(".", "\\.")
+    return (
+        f"rm -rf {d} && mkdir -p {d} && "
+        f"client=$(ip -o -4 addr show | awk '$4 ~ /^{client_ip}\\// {{print $2; exit}}'); "
+        f"{tcpdump} -i replay0 -w {d}/1-replay0.pcap port 53 > {d}/replay0.log 2>&1 & "
+        f'if [ -n "$client" ]; then {tcpdump} -i "$client" -w {d}/2-client.pcap port 53 > {d}/client.log 2>&1 & '
+        f"else echo 'no interface with {RESOLVER_CLIENT_IP}' > {d}/client.log; fi; wait"
+    )
+
+
+def capture_start(window: str) -> None:
+    """Start capturing the traffic of ``window`` (no-op unless ``output.capture_pcaps``)."""
+    if not CAPTURE["enabled"]:
+        return
+    if CAPTURE["window"]:
+        capture_stop()
+    subprocess.run(["docker", "exec", "-d", "pcap-replayer", "sh", "-c", capture_command()], check=False)
+    CAPTURE["window"] = window
+    # Wait until both tcpdumps have opened their files, so the window's first packets are in them.
+    ready = (f"test -e {CAPTURE_DIR}/1-replay0.pcap -o -s {CAPTURE_DIR}/replay0.log && "
+             f"{{ test -e {CAPTURE_DIR}/2-client.pcap -o -s {CAPTURE_DIR}/client.log; }}")
+    for _ in range(30):
+        res = subprocess.run(["docker", "exec", "pcap-replayer", "sh", "-c", ready],
+                             capture_output=True, text=True, check=False)
+        if res.returncode == 0:
+            break
+        time.sleep(0.1)
+    logger.info(f"[+] Capturing the traffic of {window}")
+
+
+def capture_stop() -> None:
+    """Stop the capture and save it as ``captures/<window>.pcap`` in the run directory."""
+    window, CAPTURE["window"] = CAPTURE["window"], None
+    if not window:
+        return
+    # SIGTERM: tcpdump closes its files and exits (background jobs of a non-interactive
+    # shell ignore SIGINT).
+    subprocess.run(["docker", "exec", "pcap-replayer", "pkill", "-TERM", "-x", "tcpdump"],
+                   capture_output=True, text=True, check=False)
+    for _ in range(50):
+        res = subprocess.run(["docker", "exec", "pcap-replayer", "pgrep", "-x", "tcpdump"],
+                             capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            break
+        time.sleep(0.1)
+    if REPORT is None:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        res = subprocess.run(["docker", "cp", f"pcap-replayer:{CAPTURE_DIR}/.", tmp],
+                             capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            logger.warning(f"[!] Capture of {window} could not be copied: {res.stderr.strip()}")
+            return
+        parts = sorted(Path(tmp).glob("*.pcap"))
+        target = REPORT.capture_file(window)
+        try:
+            packets = merge_pcaps(parts, target)
+        except ValueError as e:
+            logger.warning(f"[!] Capture of {window} not merged ({e}); keeping one file per interface")
+            for part in parts:
+                shutil.copyfile(part, target.with_name(f"{target.stem}.{part.stem.split('-', 1)[-1]}.pcap"))
+            return
+        if packets < 0:
+            errors = " ".join(f.read_text(errors="replace").strip() for f in sorted(Path(tmp).glob("*.log")))
+            logger.warning(f"[!] No capture of {window}: {errors or 'tcpdump wrote no file'}")
+            return
+        logger.info(f"[+] Captured {packets} packets of {window}: {target.relative_to(REPORT.dir)}")
 
 
 def prepare_wartime_segment(label: str, pcap: str, packets_sent: int, host_pcap_dir: Path) -> str:
@@ -1396,7 +1497,7 @@ KNOWN_CONFIG_KEYS = {
     },
     'dnsexfiltrator': {'enabled': None, 'stop_on_transfer_complete': None, 'baseline': None,
                        'sweeps': None, 'profiles': None},
-    'output': {'logdir': None},
+    'output': {'logdir': None, 'capture_pcaps': None},
     'metrics': {'paxson': {'compressors': None}},
     'rules': {'block_after': None, 'predetector': {'mode': None, 'alarm_on': None}},
 }
@@ -1717,6 +1818,7 @@ def run_setup(cfg: dict):
         validate_pcap_name(benign_pcap_name, "traffic.benign.pcap")
     parse_pps(cfg_safe_get(cfg, ["traffic", "benign", "pps"]), "traffic.benign.pps")
     parse_pps(cfg_safe_get(cfg, ["traffic", "tunnel", "pps"]), "traffic.tunnel.pps")
+    CAPTURE["enabled"] = parse_capture_pcaps(cfg_safe_get(cfg, ["output", "capture_pcaps"]))
     parse_expansion_factor(cfg_safe_get(cfg, ["traffic", "tunnel", "expansion_factor"]), "traffic.tunnel.expansion_factor")
     replay_domains = []
     for replay in replays:
@@ -1897,6 +1999,10 @@ def run_peacetime_phase(
     benign_pcap = cfg_safe_get(cfg, ["traffic", "benign", "pcap"], "")
     benign_pps = cfg_safe_get(cfg, ["traffic", "benign", "pps"])
 
+    # Capture the phase from before its first packet (output.capture_pcaps).
+    if peacetime_duration:
+        capture_start("peacetime")
+
     # The benign replay starts here only if there is a peacetime phase; with
     # peacetime disabled it is started by every wartime window.
     if peacetime_duration:
@@ -1942,6 +2048,7 @@ def run_peacetime_phase(
     if peacetime_duration:
         managed_replay_stop_all()
         time.sleep(1)  # let tcpreplay flush its final "Actual: N packets" stats
+        capture_stop()
         if benign_enabled:
             peacetime_packets["benign"] = managed_replay_packets_sent("benign")
         logger.info(f"[+] Peacetime replay stopped at (packets sent): {peacetime_packets}")
@@ -1998,20 +2105,24 @@ def show_results(results, config_name=None, peacetime_logcount=0, wartime_durati
     banner(title + (f"  ({', '.join(details)})" if details else ""), width=96)
 
     if benign_only:
-        logger.info(f"{'Detector':<18} {'FPR':>10} {'FP':>6} {'TN':>8} {'FP/h':>8} {'Allowlist':>10} {'Runtime':>8}")
+        logger.info(f"{'Detector':<18} {'FPR':>10} {'FP':>6} {'TN':>8} {'FP/h':>8} {'Allowlist':>10} "
+                    f"{'FPR global':>10} {'FPR none':>10} {'Runtime':>8}")
         logger.info("-" * 96)
         sorted_results = sorted(results, key=lambda r: (r.get('fpr', 0), r.get('detector_name', '')))
+        variant = lambda r, key: f"{r[key]:.6f}" if r.get(key) is not None else "-"
         for r in sorted_results:
             per_hour = r.get('fp_domains_per_hour')
             logger.info(
                 f"{r.get('detector_name', 'Unknown')[:18]:<18} {r.get('fpr', 0):>10.6f} {r.get('fp', 0):>6} "
                 f"{r.get('tn', 0):>8} {(f'{per_hour:.1f}' if per_hour is not None else '-'):>8} "
-                f"{r.get('allowlist_size', 0):>10} {r.get('runtime', 0):>7.1f}s"
+                f"{r.get('allowlist_size', 0):>10} {variant(r, 'fpr_global_allowlist'):>10} "
+                f"{variant(r, 'fpr_no_allowlist'):>10} {r.get('runtime', 0):>7.1f}s"
             )
         for r in sorted_results:
             if r.get('false_positives_list'):
                 logger.info(f"  {r.get('detector_name')}: false alarms {_short_list(r['false_positives_list'])}")
-        logger.info("(benign-only window: no tunnel traffic, every alarm is a false positive)")
+        logger.info("(benign-only window: no tunnel traffic, every alarm is a false positive; "
+                    "FPR global / none: the same detector with the global allowlist only / without allowlist)")
         logger.info("")
         return
 
@@ -2185,17 +2296,22 @@ def run_wartime_phase(
 
         # Start benign for this window, from the wartime segment start, and the
         # tunnel pcap from its first packet (stopped with the window).
+        capture_start(name)
         start_background_replays()
         if tunnel_pcap:
             managed_replay_start("tunnel", pcap, pps)
         replay_watcher = replay_end_watcher(pcap).start() if until_finished else None
         window_start = datetime.now()
 
+        # Benign-only window: copies of the detectors without their allowlist and with the
+        # global allowlist only see the same lines, for the FPR of each allowlist variant.
+        shadows, shadow_plan = allowlist_shadows(active_detectors, global_allowlist) if benign else ([], [])
+
         # Run the window (blocks until its stop event is set or all tunnels are
         # detected). The TN/FPR universe is the set of domains seen in this window only.
         try:
             results, logcount, tunnel_count, seen_tunnels, window_domains, counts = run_wartime(
-                active_detectors, window_log_generator, ground_truth, global_allowlist,
+                active_detectors + shadows, window_log_generator, ground_truth, global_allowlist,
                 expansion_factor=factor,
                 subdomain_case=config_subdomain_case(cfg),
                 paxson=paxson_window_for(cfg, ground_truth, "replay" if tunnel_pcap else "other"),
@@ -2209,8 +2325,12 @@ def run_wartime_phase(
                 replay_watcher.cancel()
             RUN_CONTROL.close_window()
             managed_replay_stop_all()
+            capture_stop()
         set_current()
         alldomains.update(window_domains)
+        if benign:
+            results, shadow_results = results[:len(active_detectors)], results[len(active_detectors):]
+            attach_allowlist_variants(results, shadow_results, shadow_plan)
 
         end_timestamp = datetime.now()
         counts["window_seconds"] = round((end_timestamp - window_start).total_seconds(), 1)
@@ -2583,6 +2703,7 @@ def run_wartime_phase(
             # The window (timer and background traffic) starts before the
             # one-shot client, so benign traffic overlaps the
             # exfiltration instead of following it.
+            capture_start(config_name)
             RUN_CONTROL.open_window()
             war_timer = PhaseTimer(wartime_stop_event, dnsexfil_duration).start()
             set_current(window_started=datetime.now().isoformat(timespec="seconds"))
@@ -2745,6 +2866,7 @@ def run_wartime_phase(
                     if transfer_watcher:
                         transfer_watcher.cancel()
                     managed_replay_stop_all()
+                    capture_stop()
                     save_status_result(cfg, config_name, "skipped", "DNSExfiltrator client produced no tunnel traffic", dnsexfil_config=config)
                     continue
                 logger.info("[+] Client already finished; tunnel traffic captured in log")
@@ -2760,6 +2882,7 @@ def run_wartime_phase(
                 if transfer_watcher:
                     transfer_watcher.cancel()
                 managed_replay_stop_all()
+                capture_stop()
                 save_status_result(cfg, config_name, "skipped", "DNSExfiltrator server stopped before wartime", dnsexfil_config=config)
                 continue
 
@@ -2800,6 +2923,7 @@ def run_wartime_phase(
                 # Stop this window's background replay so the next config starts
                 # it again from the same segment packet.
                 managed_replay_stop_all()
+                capture_stop()
             
             # Store results for this configuration
             all_results.append({
@@ -3085,6 +3209,10 @@ def main():
     finally:
         peacetime_stop_event.set()
         wartime_stop_event.set()
+        try:
+            capture_stop()  # a phase that ended by an exception keeps its partial capture
+        except Exception as e:
+            logger.warning(f"[!] Capture not saved: {e}")
         compose_down()
         finalize_run_report(run_status, run_reason)
 

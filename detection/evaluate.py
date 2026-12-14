@@ -5,6 +5,7 @@ benign traffic to them, ``generate_allowlists()`` turns peacetime alarms into
 allowlists, and ``run_wartime()`` feeds one window and evaluates every
 detector on it. The phase stop events shared with ``main.py`` live here too.
 """
+import copy
 import os
 import importlib
 import inspect
@@ -155,6 +156,75 @@ def generate_allowlists(detectors: list, global_allowlist: set) -> None:
         detector.reset(clear_allowlist=True, reset_state=False)
         detector.allowlist = local_allowlist.union(global_allowlist)
         logger.info(f"[+] {detector_name} allowlist size: {len(detector.allowlist)}")
+
+
+# Allowlist variants of the benign-only window: the FPR each detector would have had without any
+# allowlist, and with the global allowlist only (without its peacetime alarms).
+ALLOWLIST_VARIANTS = ("no_allowlist", "global_allowlist")
+VARIANT_FIELDS = ("fpr", "fp", "tn", "allowlist_size", "false_positives_list")
+
+
+def allowlist_shadows(detectors: list, global_allowlist: set) -> tuple:
+    """Copies of the detectors with smaller allowlists, fed the same lines as the detectors.
+
+    Allowlisted domains never reach ``detect()``, so what a detector would
+    have flagged without its allowlist is only known from a copy that runs
+    without it. Each copy starts from the detector's current state (after
+    peacetime) and differs only in its allowlist. A variant whose allowlist
+    equals the detector's own (no peacetime alarms, or an empty global
+    allowlist) gets no copy.
+
+    Returns:
+        tuple: (shadows, plan). ``shadows``: the copies, to evaluate after
+        the detectors in the same window. ``plan[i][variant]``: index of the
+        copy in ``shadows`` for detector ``i``, ``-1`` if the detector's own
+        result serves, ``None`` if the detector could not be copied.
+    """
+    variants = {"no_allowlist": set(), "global_allowlist": set(global_allowlist)}
+    shadows, plan = [], []
+    for detector in detectors:
+        entry, made = {}, {}
+        for variant in ALLOWLIST_VARIANTS:
+            allowlist = variants[variant]
+            key = frozenset(allowlist)
+            if allowlist == detector.allowlist:
+                entry[variant] = -1
+            elif key in made:
+                entry[variant] = made[key]
+            else:
+                own = detector.allowlist
+                detector.allowlist = set()  # not copied: it is replaced anyway (and can be large)
+                try:
+                    shadow = copy.deepcopy(detector)
+                except Exception as e:  # detector code: anything can fail to copy
+                    logger.warning(f"[!] {type(detector).__name__} cannot be copied ({e}); "
+                                   f"no FPR without allowlist for it")
+                    shadow = None
+                finally:
+                    detector.allowlist = own
+                if shadow is not None:
+                    shadow.allowlist = set(allowlist)
+                    shadows.append(shadow)
+                made[key] = entry[variant] = len(shadows) - 1 if shadow is not None else None
+        plan.append(entry)
+    return shadows, plan
+
+
+def attach_allowlist_variants(results: list, shadow_results: list, plan: list) -> None:
+    """Add the allowlist variants of ``allowlist_shadows()`` to the detectors' results.
+
+    Every result gets ``allowlist_variants`` (per variant ``VARIANT_FIELDS``,
+    or ``None``) and the flat ``fpr_<variant>`` / ``fp_<variant>``.
+    """
+    for result, entry in zip(results, plan):
+        variants = {}
+        for variant in ALLOWLIST_VARIANTS:
+            index = entry.get(variant)
+            source = result if index == -1 else shadow_results[index] if index is not None else None
+            variants[variant] = None if source is None else {k: source.get(k) for k in VARIANT_FIELDS}
+            result[f"fpr_{variant}"] = None if source is None else source.get("fpr")
+            result[f"fp_{variant}"] = None if source is None else source.get("fp")
+        result["allowlist_variants"] = variants
 
 
 def run_peacetime(detectors: list, log_generator, tunneling_domains: set,

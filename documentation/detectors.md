@@ -140,6 +140,17 @@ The window file stores the statistics per domain and per group in `dataset_stati
 
 There is no tunnel traffic, so every alarm is a false positive and FP, TN and `fpr` are the meaningful figures. Each detector additionally gets `fp_domains_per_hour`: falsely flagged registered domains per hour of the window.
 
+Allowlisted domains never reach `detect()`, so the window also measures what the allowlists hide. Before it starts, each detector is copied (`copy.deepcopy`, with its state after peacetime) once with the global allowlist only and once without any allowlist; the copies see the same lines and are evaluated on the same domain universe:
+
+| Field | Meaning |
+| --- | --- |
+| `fpr` / `fp` | The detector itself: global allowlist plus its peacetime alarms |
+| `fpr_global_allowlist` / `fp_global_allowlist` | The copy with the global allowlist only |
+| `fpr_no_allowlist` / `fp_no_allowlist` | The copy without any allowlist |
+| `allowlist_variants` | Per variant `fpr`, `fp`, `tn`, `allowlist_size` and `false_positives_list` (window file only) |
+
+A variant whose allowlist equals the detector's own (no peacetime, or an empty global allowlist) reuses the detector's result instead of a copy. A detector that cannot be copied gets `null` for its variants (a warning says so). The copies cost detection time in this window only; a slow detector then gets through fewer lines of the window before its timer ends.
+
 ### Performance
 
 `runtime` (seconds spent in `detect()`), `avg_process_time_ms` (per `detect()` call), `processed_lines`, `detect_calls`, `alarmed_lines_skipped`, `total_loglines`, plus the allowlist size and the detector-specific part of the allowlist (`unique_allowlist`).

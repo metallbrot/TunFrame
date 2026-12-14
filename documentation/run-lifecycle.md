@@ -32,6 +32,7 @@ If `timing.benign_only_duration` > 0, a window named `benign_only` runs next. It
 
 - Detectors are prepared exactly as for the first tunnel window that follows: before the first tunnel replay window they continue from peacetime; before a DNSExfiltrator configuration they are reset (allowlists kept).
 - It replays the same benign segment as every tunnel window, so its FPR is directly comparable with the FPR under tunnel load.
+- Copies of every detector with the global allowlist only and without any allowlist run alongside, so the window also reports the FPR each detector would have without its peacetime allowlist and without any allowlist (see [Detectors and metrics](detectors.md#benign-only-window)).
 - After it, alarms and counters are cleared so nothing carries over into the tunnel windows; detector state continues like live traffic.
 - It is kept out of every tunnel aggregate (rankings, means, charts) and compared with the FPR under tunnel load instead, see [Dashboard and report](dashboard.md).
 - Queries to a tunneling domain in this window (e.g. from a tool started by hand) are evaluated as tunnel traffic, and the dashboard warns about them.
@@ -77,7 +78,7 @@ Windows ended by `transfer_complete`, `replay_complete` or `client_exited` diffe
 
 ## 5. Evaluation
 
-After every window each detector reports domain-level metrics for it (see [Detectors and metrics](detectors.md#metrics)), the console prints a results table, and a results file is written to `configs/<window>.json`. At the end of the run the console prints a summary (F1 per detector and configuration; FPR for the benign-only window), and `report.html` with its charts is written.
+After every window each detector reports domain-level metrics for it (see [Detectors and metrics](detectors.md#metrics)), the console prints a results table, and a results file is written to `configs/<window>.json` (with `output.capture_pcaps` also the window's traffic to `captures/<window>.pcap`). At the end of the run the console prints a summary (F1 per detector and configuration; FPR for the benign-only window), and `report.html` with its charts is written.
 
 A configuration that could not run (server or client failed, no tunnel traffic, run stopped) still gets a results file with status `skipped` or `failed` and the reason. A run that fails or is interrupted after setup still gets a `run.json` with status `failed` or `interrupted`.
 

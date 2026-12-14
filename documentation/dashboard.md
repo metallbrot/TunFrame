@@ -22,7 +22,7 @@ The data comes from the run directory (see [Output](output.md)): `run.json` for 
 - **Heatmap:** detector × window for any metric.
 - **Detectors**, with a *Wartime / Benign-only* switch in runs with a benign-only window:
   - *Wartime:* a ranking of all detectors over the finished tunnel windows (means), by default highest F1 first, then the smallest net leak. Net leak and ULV % (the share of the whole transfer that left before the alarm) come right after F1, then the raw leak; DLV % is the last column. Net leak is one value for every window: decoded file bytes in DNSExfiltrator windows, the Paxson bound in tunnel replays. Click a column header to sort, again to reverse. Selecting a detector shows its key figures (mean F1, recall, FPR, mean net leak and ULV %), precision/recall/F1 and what leaked before the alarm per window (*Bytes*: net and raw leak; *Share*: ULV % and DLV %), and its full per-window table, which also lists the Paxson leak and Paxson ULV % separately.
-  - *Benign-only:* the benign-only window's length and how it ended, queries, benign registered domains, where the allowlists came from, lowest and mean FPR; per detector its FPR in the benign-only window, its mean FPR over the finished tunnel windows and the change, falsely flagged and TN domains, false-alarm domains per hour, allowlist size and up to ten falsely flagged domains (the full list is in the window's json). Sortable by every numeric column, lowest benign-only FPR first by default. The card opens on this view until the first tunnel window has finished; a benign-only run has only this view.
+  - *Benign-only:* the benign-only window's length and how it ended, queries, benign registered domains, where the allowlists came from, lowest and mean FPR; per detector its FPR in the benign-only window, its FPR with the global allowlist only (*FPR global AL*) and without any allowlist (*FPR no AL*), its mean FPR over the finished tunnel windows and the change, falsely flagged and TN domains, false-alarm domains per hour, allowlist size and up to ten falsely flagged domains (the full list is in the window's json). Sortable by every numeric column, lowest benign-only FPR first by default. The card opens on this view until the first tunnel window has finished; a benign-only run has only this view.
 - **Configuration ranking:** which tunnel window exfiltrated the most data across all detectors: mean net leak over the detectors (default order, most first), mean and min ULV % (min: what left even before the best detector's alarm), mean F1, how many detectors flagged it, the window's Paxson bound and exfiltration rate, file size, tunnel queries, window length and how it ended. Click a column to sort; the first click puts the most evasive windows first.
 - **Compare:** two detectors or two tunnel windows side by side.
   - *Two detectors:* per metric (F1, net leak, ULV %, precision, recall, FPR, runtime) both means, in how many windows each was better, and which is better on average; a bar chart of one metric per window with both detectors; and a table of every window with both values per metric (the better one in bold) and which detector did better there (metrics won, F1 decides a draw).
@@ -36,6 +36,8 @@ The data comes from the run directory (see [Output](output.md)): `run.json` for 
 - **Logs:** the run log and the DNSExfiltrator server and client output of the run (cleared at every run start, copied into the run directory at its end, so a finished run shows its own output).
 
 The leaked shares (ULV %, DLV %, Paxson ULV %) relate what left before the alarm to the whole volume sent in the window: the file in DNSExfiltrator windows, the window's Paxson bound in tunnel replays (see [Detectors and metrics](detectors.md#leakage)). A detector that misses the tunnel entirely has a ULV % of 100. Means, rankings and charts of a share cover every finished tunnel window; a window with nothing to relate to shows `–` (a gap in the report charts).
+
+Charts with many windows keep enough room per window for its bars and its (rotated) label and scroll sideways instead of squeezing the labels into each other; names cut with … show in full on hover. Sweep values are labelled at every n-th point once they would overlap.
 
 The benign-only window is never part of the tunnel views (results, heatmap, wartime ranking, configuration ranking, Paxson ranking, leakage over false alarms, sweeps). A benign-only run hides the views that need tunnel traffic.
 
@@ -68,11 +70,11 @@ python3 -m detection.report_charts results/<run>
 The report has the same dark/light toggle as the dashboard and contains:
 
 - run status, start, end and git commit,
-- the **benign-only baseline** (if the run had a benign-only window): per detector its benign-only FPR, mean FPR with tunnel traffic and the change, FP and TN domains, false alarms per hour, allowlist size and example false alarms,
+- the **benign-only baseline** (if the run had a benign-only window): per detector its benign-only FPR, its FPR with the global allowlist only and without allowlist, mean FPR with tunnel traffic and the change, FP and TN domains, false alarms per hour, allowlist size and example false alarms,
 - the **detector comparison** (means over the tunnel windows, ordered by F1, then net leak; shares last),
 - the **configuration ranking** (as in the dashboard, ordered by mean net leak),
 - all windows with status, reason, how they ended, their traffic, Paxson bound and exfiltration rate,
-- charts in `charts/`, each as `<name>.png` (light) and `<name>-dark.png`: bars and heatmaps per metric (including the Paxson leak and Paxson ULV % per window), leakage over false alarms (net leak over FPR, detector means), and F1 and the net leak over each sweep,
+- charts in `charts/`, each as `<name>.png` (light) and `<name>-dark.png`: bars and heatmaps per metric (including the Paxson leak and Paxson ULV % per window), leakage over false alarms (net leak over FPR, detector means), and F1 and the net leak over each sweep. Bars and heatmaps grow with the number of windows so every label keeps its room; a chart wider than the page is shown at full size and scrolls sideways in its card,
 - one table per detector with all its tunnel windows.
 
 Charts need `matplotlib`; without it the report is written without them.
