@@ -205,6 +205,39 @@ class Window(unittest.TestCase):
         with self.assertRaises(ValueError):
             pb.PaxsonWindow({}).add(q("a.x.com"), "x.com", 1)
 
+    def test_unnamed_query_type_is_counted_not_fatal(self):
+        # The collector writes "UNKNOWN" for types outside its table; logs without the raw
+        # message cannot tell them apart, but the window must not crash on them.
+        case = {"x.com": pb.resolve_case("preserve", "replay")}
+        w = pb.PaxsonWindow(case)
+        event = {"dns": {"qname": "a.x.com", "qtype": "UNKNOWN", "flags": {"qr": False}},
+                 "network": {"query-ip": "10.0.0.1"}, "dnstap": {"timestamp-rfc3339ns": "2026-12-14T10:00:00Z"}}
+        w.add_event(event, "a.x.com", "x.com", 1)
+        event["tunframe"] = {"qtype_num": 65399}   # from the raw message: exact
+        w.add_event(event, "a.x.com", "x.com", 1)
+        window, _ = w.finish(1)
+        self.assertEqual(window["paxson_qtype_fallback"], 1)
+        self.assertEqual(window["paxson_tunnel_queries"], 2)
+
+
+class DottedLabels(unittest.TestCase):
+    def test_label_with_dot_differs_from_label_boundary(self):
+        dotted = q("a.b.x.com")
+        dotted = pb.Query(dotted.timestamp_ns, dotted.client, dotted.qname, 1, labels=("a.b", "x", "com"))
+        for case in (pb.CASE_KEEP, pb.CASE_LOWER):
+            plain_name = pb.query_name("a.b.x.com", case)
+            dotted_name = pb.query_name(dotted.qname, case, dotted.labels)
+            self.assertNotEqual(plain_name, dotted_name)
+            self.assertNotIn("..", dotted_name)
+        self.assertEqual(pb.unescape_labels(pb.query_name("A.B.x.com", pb.CASE_KEEP, ("A.B", "x", "com"))),
+                         ["A.B", "x", "com"])
+        self.assertEqual(pb.unescape_labels(pb.query_name("A.B.x.com", pb.CASE_LOWER, ("A.B", "x", "com"))),
+                         ["a.b"])
+        # Never the same string as an escape_name() result.
+        for name in ("\\lab.", "lab.", "\\\\l."):
+            self.assertFalse(pb.escape_name(name).startswith(pb.LABELS_PREFIX))
+        self.assertGreater(pb.bound([dotted], pb.CASE_KEEP).I, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1054,14 +1054,16 @@ def add_leak_shares(results: list, counts: dict) -> None:
     "paxson_bound"``), so ULV % always relates the net leak to the whole.
     Otherwise it is the share of the window's raw tunnel uplink payload (query
     names) that passed before the alarm (``ulv_basis: "tunnel_payload"``). ``dlv_percent``
-    is the raw share for the downlink (answer records). ``paxson_ulv_percent``
-    is the detector's Paxson bound over the window's (``paxson_bound_bytes``).
+    is the raw share for the downlink (RDATA of the response records). ``paxson_ulv_percent``
+    is the detector's Paxson bound over the window's (``paxson_bound_bytes``),
+    ``paxson_dlv_percent`` the same for the downlink bound (``paxson_down_bound_bytes``).
     Allowlisted tunnel traffic never raises an alarm, so it counts as leaked.
     ``None`` when there is nothing to relate to.
     """
     up, down = counts.get("tunnel_up_bytes", 0), counts.get("tunnel_down_bytes", 0)
     file_bytes = counts.get("exfil_file_bytes") or counts.get("exfil_file_bytes_server")
     paxson_total = counts.get("paxson_bound_bytes")
+    paxson_down_total = counts.get("paxson_down_bound_bytes")
     if not file_bytes and any(r.get("net_volume_method") == "decoded" for r in results or []):
         logger.warning("DNSExfiltrator window without an announced file size: ULV %% falls back to the raw "
                        "tunnel uplink (ulv_basis: tunnel_payload) and is not comparable to file-based shares")
@@ -1081,6 +1083,9 @@ def add_leak_shares(results: list, counts: dict) -> None:
         if result.get("paxson_up_bytes") is not None:
             result["paxson_ulv_percent"] = (min(100.0, 100.0 * result["paxson_up_bytes"] / paxson_total)
                                             if paxson_total else None)
+        if result.get("paxson_down_bytes") is not None:
+            result["paxson_dlv_percent"] = (min(100.0, 100.0 * result["paxson_down_bytes"] / paxson_down_total)
+                                            if paxson_down_total else None)
 
 
 def net_volume_check(counts: dict, transfer_completed) -> str:
@@ -1200,13 +1205,19 @@ def build_and_save_metadata(
             "tunnel_percentage": tunnel_percentage,
             "tunnel_up_bytes": counts.get("tunnel_up_bytes", 0),
             "tunnel_down_bytes": counts.get("tunnel_down_bytes", 0),
+            "tunnel_up_bytes_by_channel": counts.get("tunnel_up_bytes_by_channel", {}),
+            "tunnel_down_bytes_by_channel": counts.get("tunnel_down_bytes_by_channel", {}),
             **{key: counts[key] for key in (
                 "tunnel_net_up_bytes", "tunnel_data_queries", "tunnel_init_queries", "tunnel_dilution_queries",
                 "tunnel_retried_queries", "exfil_file_bytes", "exfil_file_bytes_server", "init_encoding",
                 "source_file_bytes", "net_volume_check", "window_seconds", "tunnel_net_method",
                 "paxson_bound_bytes", "paxson_tunnel_queries", "paxson_one_transfer",
                 "tunnel_active_seconds", "exfil_rate_bytes_per_s", "net_rate_bytes_per_s", "paxson_net_ratio",
-                "paxson_by_domain", "paxson_groups", "dropped_lines", "dropped_queries", "dropped_tunnel_lines",
+                "paxson_by_domain", "paxson_groups", "paxson_qtype_fallback",
+                "paxson_up_hop_bound_bytes", "paxson_hop_queries", "paxson_down_bound_bytes",
+                "paxson_tunnel_responses", "paxson_down_by_domain", "paxson_down_groups",
+                "paxson_down_hop_bound_bytes", "paxson_down_exact", "tunnel_net_down_bytes",
+                "tunnel_net_down_method", "dropped_lines", "dropped_queries", "dropped_tunnel_lines",
                 "dropped_other_domains_lines", "dropped_names",
                 "protocol_violation_lines", "protocol_violations_by_rule", "domain_blocked_lines", "blocked_domains",
                 "suspicious_lines", "suspicious_features") if key in counts},

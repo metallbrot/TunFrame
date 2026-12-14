@@ -36,4 +36,19 @@ Before each DNSExfiltrator configuration TunFrame flushes the cached answers for
 
 The collector writes two sources into the same log: the resolver's own traffic (the DNSExfiltrator client's queries and every answer of the simulated hierarchy, kept to `client-network` addresses by `docker/dns-collector/config/ip_keeplist.txt`) and the packets `tcpreplay` sends out of the dummy interface `replay0`. A dummy interface discards what it sends, so replayed packets are captured exactly as recorded (queries and the recorded responses) but never answered by the resolver. Together the log holds the complete traffic of a run. `main.py` follows this log ([`detection/detector_base/readfile.py`](../detection/detector_base/readfile.py)) and hands every line to every detector. The log is cleared once at setup, while the collector is stopped, and never truncated during a run; each phase reads from the byte offset where it started.
 
+### What the collector decodes, and what TunFrame reads from the raw message
+
+Every line carries the collector's JSON fields and, with `extract.add-payload` (`docker/dns-collector/config/config.yml`), the whole DNS message base64-encoded (`extracted.dns_payload`). TunFrame parses that message itself ([`detection/wire.py`](../detection/wire.py)) wherever the JSON of DNS-collector v3.3.9 is lossy:
+
+| Collector JSON | Behaviour (v3.3.9, `dnsutils/dns_parser.go`, `edns_parser.go`) | TunFrame |
+| --- | --- | --- |
+| `dns.qname` | labels joined with `.`, not escaped; bytes that are not UTF-8 become U+FFFD; the root name is `""`; with several questions the **last** one; `"-"` without a question | name from the raw labels, one Latin-1 character per byte; a label containing the byte 0x2E is marked (`tunframe.dotted_label`) |
+| `dns.qtype` | mnemonic; every type outside its table (0–259, TA, DLV) is `"UNKNOWN"`; 259 is called `AMTRELAY` (IANA: 260) | number from the raw message (`tunframe.qtype_num`) |
+| `rdata` | decoded only for A, AAAA, CNAME, NS, PTR, MX, SRV, SOA, TXT (strings concatenated, length octets dropped), SVCB and HTTPS; every other type (NULL, DNAME, DNSKEY, DS, RRSIG, CAA, unknown, ...) is `"-"`; empty RDATA is `""` | sizes from RDLENGTH, bytes per data channel (`tunframe.channels`) |
+| `edns` | present on every line (zeroes without OPT); option data decoded only for ECS (`CSUBNET`) and Extended DNS Errors (`ERRORS`), all other options `"-"`, no option length | option bytes from the raw OPT record |
+| `dns.malformed-packet` | set when a name breaks the rules (pointer not to prior data, label type 0x40/0x80, name over 255 bytes), a section runs past the end, a second OPT or an OPT with a non-root name, an ECS option with an unknown family, an SVCB/HTTPS record with a compressed target name (RFC 9460 forbids it; Apple's resolvers send it, BIND rejects it too); for a truncated response (`tc`) only when records are cut off | used as is by the protocol filter ([Detectors](detectors.md#what-reaches-detect)) |
+| `dns.rcode` | `"-"` for queries; with EDNS the full extended RCODE (e.g. `BADCOOKIE`) | as is |
+
+The collector does not change letter case (its `normalize` transform is off). Lines without `dns_payload` (logs of older runs) fall back to the collector's base64 copy of the name and its textual RDATA.
+
 Live metrics (DNS rates, record details, transfer progress, CPU and memory per container) are sampled from the same log, the DNSExfiltrator server log and `docker stats` by [`detection/monitoring.py`](../detection/monitoring.py); they never influence what the detectors see.

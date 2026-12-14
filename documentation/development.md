@@ -14,10 +14,11 @@ TunFrame/
 │   ├── capture.py                 # Merges the per-interface traffic captures of a window
 │   ├── evaluate.py                # Detector loading, peacetime and wartime loops, allowlists
 │   ├── exfil_payload.py           # Decodes DNSExfiltrator traffic: init, data, dilution, net volume
-│   ├── paxson_bound.py            # Paxson bound: upper bound on the bytes tunnel queries can carry
+│   ├── paxson_bound.py            # Paxson bound: upper bound on the bytes tunnel queries (and responses) can carry
 │   ├── reporting.py               # Run directory: run.json, run.log, configs/
 │   ├── monitoring.py              # Live metrics (metrics.jsonl) and dashboard control requests
 │   ├── report_charts.py           # Charts and report.html of a run
+│   ├── wire.py                    # Parses the raw DNS message the collector adds (exact labels, types, RDLENGTH, EDNS)
 │   ├── detector_base/
 │   │   ├── detector_base.py       # Detector base class and metrics
 │   │   ├── feature_extraction.py  # Helpers for DNS-collector events, eTLD+1 handling
@@ -59,6 +60,8 @@ The suite runs without Docker. Run it after every change to `main.py`, `detectio
 | `test_docker_commands.py` | Container commands and the generated BIND configuration (Docker is mocked) |
 | `test_exfil_volume.py` | DNSExfiltrator net volume, ULV/DLV shares, Paxson bound per window |
 | `test_paxson_bound.py` | The Paxson bound itself (`detection/paxson_bound.py`) |
+| `test_wire.py` | Raw DNS message parser (`detection/wire.py`) on packets built with dnspython (EDNS, NULL, TXT, unknown types, SVCB, compression, truncation, dotted labels), names and types restored from it, eTLD+1 without URL parsing |
+| `test_data_channels.py` | Bytes per data channel and the downlink (C2) Paxson bound per window and detector |
 | `test_capture.py` | Merging the per-interface traffic captures (`detection/capture.py`) |
 | `test_run_report.py` | Run directory, `run.json`, `run.log`, charts, `report.html`, metrics, dashboard controls |
 | `test_dashboard.py` | Dashboard server: run listing, control endpoint protection, log chunks |

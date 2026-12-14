@@ -15,7 +15,7 @@ from detection.detector_base.readfile import log_end_offset
 from detection.detector_base.feature_extraction import (
     get_registered_domain, load_domain_list, is_response, get_fqdn,
     query_name_problem, has_empty_label, restore_raw_names, printable,
-    query_payload_bytes, answer_payload_bytes,
+    is_dotted_label, line_channels, channel_total,
     DEFAULT_SUBDOMAIN_CASE, apply_subdomain_case_to_event,
 )
 from detection.predetector import Rules, SuspiciousCounts, annotate_suspicious
@@ -67,10 +67,10 @@ def save_results(results_file: str, results: list, metadata: dict) -> None:
 _printable = printable
 
 
-def name_reasons(qname, domain: str) -> list:
+def name_reasons(qname, domain: str, dotted_label: bool = False) -> list:
     """The name rules ``qname`` breaks, as recorded in ``dropped_names``."""
     reasons = []
-    if query_name_problem(qname) == "non_dns_character":
+    if query_name_problem(qname, dotted_label) == "non_dns_character":
         reasons.append("non-DNS character")
     if has_empty_label(qname):
         reasons.append("empty label")
@@ -281,10 +281,11 @@ def _run_peacetime(detectors: list, log_generator, tunneling_domains: set, subdo
         if domain in tunneling_domains:
             logger.warning(f"[!] WARNING! Tunneling domain {_printable(domain)} seen during peacetime!")
 
-        features = annotate_suspicious(logline, query_name_problem(raw_qname))
+        dotted = is_dotted_label(logline)
+        features = annotate_suspicious(logline, query_name_problem(raw_qname, dotted))
         # The predetector alarms only in wartime; peacetime drops what it would flag.
         triggered = rules.triggered(features) if rules.mode == "predetector" else []
-        reasons = name_reasons(raw_qname, domain)
+        reasons = name_reasons(raw_qname, domain, dotted)
         if not domain or "empty label" in reasons or triggered:
             dropped.add(logline, raw_qname, domain,
                         reasons + [f for f in triggered if f != "non_dns_character"])
@@ -389,8 +390,11 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
     tunnel_count = 0
     # tunnel_up_bytes / tunnel_down_bytes: the whole tunnel payload of the window,
     # the denominator of a detector's ULV% / DLV% (share leaked before its alarm).
+    # *_by_channel: the same bytes per data channel (see documentation/detectors.md, Data channels),
+    # including the hop-by-hop channels that tunnel_up_bytes / tunnel_down_bytes leave out.
     counts = {"total_queries": 0, "total_responses": 0, "tunnel_queries": 0, "tunnel_responses": 0,
-              "tunnel_up_bytes": 0, "tunnel_down_bytes": 0}
+              "tunnel_up_bytes": 0, "tunnel_down_bytes": 0,
+              "tunnel_up_bytes_by_channel": {}, "tunnel_down_bytes_by_channel": {}}
     if payload is not None:
         # tunnel_net_up_bytes: file bytes of the unique data chunks in the window.
         counts.update({"tunnel_net_up_bytes": 0, "tunnel_data_queries": 0, "tunnel_init_queries": 0,
@@ -449,13 +453,14 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
                 continue
 
             # Judged on the lossless name (before the case rewrite), see query_name_problem().
-            problem = query_name_problem(raw_qname)
+            dotted = is_dotted_label(logline)
+            problem = query_name_problem(raw_qname, dotted)
             features = annotate_suspicious(logline, problem)
             triggered = rules.triggered(features) if predetector else []
             rule_alarm = bool(domain) and bool(triggered)
             if (not domain or has_empty_label(raw_qname)) and not rule_alarm:
                 # Dropped for the detectors, the counts and the Paxson bound.
-                dropped.add(logline, raw_qname, domain, name_reasons(raw_qname, domain))
+                dropped.add(logline, raw_qname, domain, name_reasons(raw_qname, domain, dotted))
                 logger.debug(f"[!] Query name dropped: {_printable(raw_qname)}")
                 continue
             if suspicious.add(features, domain):
@@ -477,23 +482,24 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
                 istunnel = True
                 tunnel_count += 1
                 counts["tunnel_responses" if response else "tunnel_queries"] += 1
-                if response:
-                    counts["tunnel_down_bytes"] += answer_payload_bytes(logline)
-                else:
-                    counts["tunnel_up_bytes"] += query_payload_bytes(logline)
+                direction, channels = line_channels(logline)
+                counts[f"tunnel_{direction}_bytes"] += channel_total(direction, channels)
+                by_channel = counts[f"tunnel_{direction}_bytes_by_channel"]
+                for channel, nbytes in channels.items():
+                    by_channel[channel] = by_channel.get(channel, 0) + nbytes
                 logger.debug(f"[!] Tunneling seen...({_printable(domain)})")
         
             if rule_alarm:
                 # Predetector: a line with a feature from rules.predetector.alarm_on (by default a
                 # name with non-DNS characters) counts as detected by every detector. The line is
                 # counted above and enters the Paxson bound, but never reaches detect() or the decoder.
-                reasons = name_reasons(raw_qname, domain)
+                reasons = name_reasons(raw_qname, domain, dotted)
                 if reasons:
                     dropped.add(logline, raw_qname, domain, reasons, auto_alarm=True)
                 if any([detector.flag_malformed(domain) for detector in detectors]):
                     logger.info(f"[!] {_printable(domain)}: {', '.join(triggered)} "
                                 f"({_printable(raw_qname)[:80]}); flagged for all detectors (predetector)")
-                if paxson is not None and istunnel and not response:
+                if paxson is not None and istunnel:
                     # The alarming line itself never counts as leaked (only allowlisted detectors leak it).
                     paxson.add_event(logline, raw_qname, domain, _leak_mask(detectors, domain))
             else:
@@ -511,7 +517,7 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
                 for detector in detectors:
                     detector.process_line(logline, istunnel)
 
-                if paxson is not None and istunnel and not response:
+                if paxson is not None and istunnel:
                     paxson.add_event(logline, raw_qname, domain, _leak_mask(detectors, domain))
 
                 # Net leakage per detector: data chunks that passed before its alarm
@@ -572,6 +578,12 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
         counts["tunnel_net_up_bytes"] = counts["paxson_bound_bytes"]
         counts["net_rate_bytes_per_s"] = counts.get("exfil_rate_bytes_per_s")
         counts["tunnel_net_method"] = "paxson_bound"
+    # Net downlink (C2) leak: no decoder reads the responses of any tool, so it is the downlink
+    # Paxson bound in every window with tunnel responses.
+    paxson_down = paxson_per_detector is not None and counts.get("tunnel_responses", 0) > 0
+    if paxson_down:
+        counts["tunnel_net_down_bytes"] = counts["paxson_down_bound_bytes"]
+        counts["tunnel_net_down_method"] = "paxson_bound"
 
     results = []
     for i, detector in enumerate(detectors):
@@ -592,6 +604,9 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
             result["net_volume_method"] = "expansion_factor"
         if paxson_per_detector is not None:
             result.update(paxson_per_detector[i])
+        if paxson_down:
+            result["net_down_bytes"] = paxson_per_detector[i]["paxson_down_bytes"]
+            result["net_down_method"] = "paxson_bound"
         results.append(result)
     
     return results, logcount, tunnel_count, seen_tunnels, alldomains, counts

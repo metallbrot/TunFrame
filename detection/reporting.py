@@ -35,6 +35,7 @@ SUMMARY_KEYS = (
     "estimated_real_traffic_up_bytes", "net_up_bytes", "net_volume_method",
     "ulv_percent", "ulv_basis", "dlv_percent",
     "paxson_up_bytes", "paxson_ulv_percent", "exfil_rate_bytes_per_s",
+    "net_down_bytes", "paxson_down_bytes", "paxson_dlv_percent", "paxson_up_hop_bytes", "paxson_down_hop_bytes",
     "runtime", "avg_process_time_ms", "processed_lines",
     "fp_domains_per_hour", "allowlist_size", "total_alarms", "rule_alarm_count",
 )
@@ -43,7 +44,7 @@ SUMMARY_KEYS = (
 VARIANT_SUMMARY_KEYS = ("fpr_global_allowlist", "fp_global_allowlist", "fpr_no_allowlist", "fp_no_allowlist")
 # Per-group and per-name details stay in the window file (configs/); run.json, which the dashboard
 # polls, keeps only their size.
-DETAIL_STATISTICS = ("paxson_groups", "dropped_names")
+DETAIL_STATISTICS = ("paxson_groups", "paxson_down_groups", "dropped_names")
 # Falsely flagged domains copied into run.json per detector (the full list is in configs/).
 FALSE_POSITIVE_SAMPLE = 10
 
@@ -56,6 +57,8 @@ def _summary_statistics(stats):
         summary["dropped_domains"] = len(stats["dropped_names"] or {})
     if "paxson_groups" in stats:
         summary["paxson_group_count"] = len(stats["paxson_groups"] or [])
+    if "paxson_down_groups" in stats:
+        summary["paxson_down_group_count"] = len(stats["paxson_down_groups"] or [])
     return summary
 
 

@@ -60,6 +60,8 @@ METRICS = [
     ("ulv_percent", "ULV %", 100.0, lambda v: f"{v:.0f}%", True),
     ("dlv_percent", "DLV %", 100.0, lambda v: f"{v:.0f}%", True),
     ("paxson_ulv_percent", "Paxson ULV %", 100.0, lambda v: f"{v:.0f}%", True),
+    ("net_down_bytes", "Net leak down", None, lambda v: fmt_bytes(v), True),
+    ("paxson_dlv_percent", "Paxson DLV %", 100.0, lambda v: f"{v:.0f}%", True),
 ]
 METRIC = {m[0]: m for m in METRICS}
 
@@ -394,7 +396,9 @@ def render_charts(run_dir: Path, state: dict) -> list:
             ("traffic_volume_up_bytes", "Raw uplink leakage (query names) until first alarm",
              {"y_formatter": FuncFormatter(lambda v, _: fmt_bytes(v))}),
             ("ulv_percent", "ULV % (share of the uploaded file before the alarm)",
-             {"ylim": (0, 105), "y_formatter": percent})]
+             {"ylim": (0, 105), "y_formatter": percent}),
+            ("net_down_bytes", "Downlink (C2) Paxson bound: at most this many bytes received until first alarm",
+             {"y_formatter": FuncFormatter(lambda v, _: fmt_bytes(v))})]
     for key, title, kw in bars:
         if any(_value(c, d, key) is not None for c in configs for d in detectors):
             chart("bars", title, f"bars_{key}",
@@ -725,12 +729,13 @@ def render_html(run_dir: Path, state: dict, charts: list) -> Path:
             parts.append(f"<div class='card'><h3>{swatch(d)}{e(d)}</h3><table><tr><th>Configuration</th>"
                          "<th>F1</th><th>Precision</th><th>Recall</th><th>FPR</th><th>TP</th><th>FP</th><th>FN</th>"
                          "<th>Paxson leak</th><th>Net leak</th><th>Leak up (raw)</th><th>Runtime</th>"
-                         "<th>ULV %</th><th>Paxson ULV %</th><th>DLV %</th></tr>")
+                         "<th>ULV %</th><th>Paxson ULV %</th><th>DLV %</th><th>Net leak down</th>"
+                         "<th>Paxson DLV %</th></tr>")
             last_group = None
             for c in completed:
                 group = groups.get(c["name"], {}).get("group")
                 if group and group != last_group and len({g.get("group") for g in groups.values()}) > 1:
-                    parts.append(f"<tr class='group'><td colspan='15'>{e(group)}</td></tr>")
+                    parts.append(f"<tr class='group'><td colspan='17'>{e(group)}</td></tr>")
                 last_group = group
                 v = lambda key: _value(c, d, key)
                 parts.append(f"<tr><td>{e(c['name'])}</td><td>{_fmt(v('f1'))}</td><td>{_fmt(v('precision'))}</td>"
@@ -740,14 +745,16 @@ def render_html(run_dir: Path, state: dict, charts: list) -> Path:
                              f"<td>{_bytes(v('paxson_up_bytes'))}</td><td>{_bytes(v('net_up_bytes'))}</td>"
                              f"<td>{_bytes(v('traffic_volume_up_bytes'))}</td><td>{(v('runtime') or 0):.1f} s</td>"
                              f"<td>{_pct(v('ulv_percent'))}</td><td>{_pct(v('paxson_ulv_percent'))}</td>"
-                             f"<td>{_pct(v('dlv_percent'))}</td></tr>")
+                             f"<td>{_pct(v('dlv_percent'))}</td><td>{_bytes(v('net_down_bytes'))}</td>"
+                             f"<td>{_pct(v('paxson_dlv_percent'))}</td></tr>")
             mean = lambda key: _mean([_value(c, d, key) for c in completed])
             parts.append(f"<tr class='mean'><td>Mean</td><td>{_fmt(mean('f1'))}</td><td>{_fmt(mean('precision'))}</td>"
                          f"<td>{_fmt(mean('recall'))}</td><td>{_fmt(mean('fpr'), 5)}</td><td></td><td></td><td></td>"
                          f"<td>{_bytes(mean('paxson_up_bytes'))}</td><td>{_bytes(mean('net_up_bytes'))}</td>"
                          f"<td>{_bytes(mean('traffic_volume_up_bytes'))}</td><td></td>"
                          f"<td>{_pct(mean('ulv_percent'))}</td><td>{_pct(mean('paxson_ulv_percent'))}</td>"
-                         f"<td>{_pct(mean('dlv_percent'))}</td></tr></table></div>")
+                         f"<td>{_pct(mean('dlv_percent'))}</td><td>{_bytes(mean('net_down_bytes'))}</td>"
+                         f"<td>{_pct(mean('paxson_dlv_percent'))}</td></tr></table></div>")
     if len(detectors) > len(SERIES):
         parts.append(f"<p class='sub'>Charts show the first {len(SERIES)} detectors; all are in the tables.</p>")
     parts.append("</main></body></html>")

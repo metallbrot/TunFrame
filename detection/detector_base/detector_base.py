@@ -7,12 +7,20 @@ import logging
 from abc import ABC, abstractmethod
 from detection.detector_base.metrics import true_positive_rate, false_positive_rate
 from detection.detector_base.feature_extraction import (
-    get_registered_domain, is_response, format_bytes, query_payload_bytes, answer_payload_bytes, printable,
+    get_registered_domain, is_response, format_bytes, query_payload_bytes, response_payload_bytes, line_channels, printable,
 )
 
 
 # Get the logger configured in main.py
 logger = logging.getLogger('dns_detector')
+
+def _add_channels(totals: dict, logline: dict) -> None:
+    """Add the line's bytes per data channel to ``totals`` (``{"up": {...}, "down": {...}}``)."""
+    direction, channels = line_channels(logline)
+    side = totals[direction]
+    for channel, nbytes in channels.items():
+        side[channel] = side.get(channel, 0) + nbytes
+
 
 class Detector(ABC):
     """Base class for detectors evaluated by TunFrame.
@@ -70,6 +78,8 @@ class Detector(ABC):
         self.tunneling_missed_responses = 0
         self.lv_up = 0
         self.lv_down = 0
+        self.lv_channels = {"up": {}, "down": {}}            # leaked bytes per data channel
+        self.allowlisted_lv_channels = {"up": {}, "down": {}}
         self.allowlisted_tunnel_lines = 0
         self.allowlisted_tunnel_queries = 0
         self.allowlisted_tunnel_responses = 0
@@ -99,10 +109,11 @@ class Detector(ABC):
                 self.allowlisted_tunnel_lines += 1
                 if is_response(logline):
                     self.allowlisted_tunnel_responses += 1
-                    self.allowlisted_tunnel_lv_down += answer_payload_bytes(logline)
+                    self.allowlisted_tunnel_lv_down += response_payload_bytes(logline)
                 else:
                     self.allowlisted_tunnel_queries += 1
                     self.allowlisted_tunnel_lv_up += query_payload_bytes(logline)
+                _add_channels(self.allowlisted_lv_channels, logline)
         elif domain in self.alarms:
             # Already flagged in this phase (alarms are cleared at every window
             # start): the decision for this domain is final, so its further lines
@@ -117,12 +128,13 @@ class Detector(ABC):
             if istunnel and domain not in self.alarms:
                 if is_response(logline):
                     self.tunneling_missed_responses += 1
-                    # Downlink leakage: RDATA volume of the answer records.
-                    self.lv_down += answer_payload_bytes(logline)
+                    # Downlink leakage: RDATA volume of the response's records.
+                    self.lv_down += response_payload_bytes(logline)
                 else:
                     self.tunneling_missed += 1
                     # Uplink leakage: full encoded payload of the query name.
                     self.lv_up += query_payload_bytes(logline)
+                _add_channels(self.lv_channels, logline)
             self.total_process_time += timediff
 
         self.processed_lines += 1
@@ -280,6 +292,10 @@ class Detector(ABC):
             "allowlisted_tunnel_responses": self.allowlisted_tunnel_responses,
             "allowlisted_tunnel_up_bytes": self.allowlisted_tunnel_lv_up,
             "allowlisted_tunnel_down_bytes": self.allowlisted_tunnel_lv_down,
+            "traffic_volume_up_bytes_by_channel": dict(self.lv_channels["up"]),
+            "traffic_volume_down_bytes_by_channel": dict(self.lv_channels["down"]),
+            "allowlisted_tunnel_up_bytes_by_channel": dict(self.allowlisted_lv_channels["up"]),
+            "allowlisted_tunnel_down_bytes_by_channel": dict(self.allowlisted_lv_channels["down"]),
             "estimated_real_traffic_up_bytes": self.lv_up / expansion_factor,
             "expansion_factor": expansion_factor,
             
