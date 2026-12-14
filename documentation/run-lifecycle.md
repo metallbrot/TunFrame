@@ -22,7 +22,7 @@ Every phase between setup and evaluation is optional. Each window after peacetim
 
 ## 2. Peacetime (optional)
 
-If `timing.peacetime_duration` > 0, the benign replay starts from the first packet of its pcap and every log line is fed to the detectors as benign. At the end of peacetime every domain a detector has alarmed on becomes part of that detector's allowlist, together with the global allowlist (`allowlist.global_allowlist_path`). Detector state learned in peacetime is kept; alarms and counters are cleared.
+If `timing.peacetime_duration` > 0, the benign replay starts from the first packet of its pcap and every log line is fed to the detectors as benign. At the end of peacetime every domain a detector has alarmed on becomes part of that detector's allowlist, together with the global allowlist (`allowlist.global_allowlist_path`). Detector state learned in peacetime is kept; alarms and counters are cleared. Like a window ended by its timer, peacetime first catches up with the log as it was when its time was up, so every line logged during peacetime goes into the allowlists; *Stop run* ends it at once.
 
 When peacetime ends, the benign replay is stopped and TunFrame counts how many packets it sent. It then cuts these packets off the front of the pcap with `editcap` (Wireshark, on the host), so every later window replays the part of the capture that follows the peacetime slice, each from its beginning. Without `editcap` later windows replay from packet 0 (a warning is logged).
 
@@ -63,7 +63,7 @@ A window ends at the first of:
 
 | Reason | When |
 | --- | --- |
-| `timer` | the window's duration has passed (`timing.replay_duration`, `timing.dnsexfiltrator_duration`, `timing.wartime_duration` or `timing.benign_only_duration`) |
+| `timer` | the window's duration has passed (`timing.replay_duration`, `timing.dnsexfiltrator_duration`, `timing.wartime_duration` or `timing.benign_only_duration`). The detectors still catch up with the log as it was at that moment: at high packet rates the evaluation runs seconds behind the collector, and every line logged before the time was up belongs to the window (the run log says how far behind it was) |
 | `all_detected` | every detector has flagged every tunneling domain of the window (not in a window that runs `until_finished`, which measures the whole tunnel) |
 | `tunnel_blocked` | every tunneling domain of the window is blocked after `rules.block_after` consecutive protocol violations (see [Detectors and metrics](detectors.md#what-reaches-detect)); also in a window that runs `until_finished`. The tool's transfer is broken off; a DNSExfiltrator window is then not reported as a failed transfer |
 | `transfer_complete` | DNSExfiltrator mode (with `until_finished`, or with `dnsexfiltrator.stop_on_transfer_complete`): the server printed `File saved successfully`. TunFrame waits two seconds for the collector, then lets the detectors catch up with the log as it was at that moment, so every query of the transfer is evaluated |
@@ -71,7 +71,7 @@ A window ends at the first of:
 | `replay_complete` | `until_finished`, tunnel replay: `tcpreplay` has replayed the whole pcap; TunFrame waits two seconds and lets the detectors catch up with the log, as for `transfer_complete` |
 | `replay_ended` | `until_finished`, tunnel replay: `tcpreplay` exited without its final statistics (e.g. an unreadable pcap); the warning in the run log shows its output |
 | `log_ended` | the collector log reader stopped |
-| `user_skip`, `user_stop` | *Skip configuration* or *Stop run* in the dashboard |
+| `user_skip`, `user_stop` | *Skip configuration* or *Stop run* in the dashboard; ends the window at once, also while it catches up with the log |
 | `interrupted` | Ctrl+C, or `SIGTERM`/`SIGHUP` (e.g. `kill`, closing the terminal); containers are stopped and the run is saved as for Ctrl+C |
 
 Windows ended by `transfer_complete`, `replay_complete` or `client_exited` differ in length; TN and FPR always refer to the window they were measured in. The results record how each window ended (`metadata.wartime_end`).

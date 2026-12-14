@@ -41,7 +41,7 @@ warnings.filterwarnings('ignore', category=UserWarning, module='sklearn')
 PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from detection.evaluate import load_detectors, run_peacetime, run_wartime, generate_allowlists, save_results, load_global_allowlist, allowlist_shadows, attach_allowlist_variants, wartime_stop_event, transfer_complete_event, request_wartime_stop, reset_wartime_stop, peacetime_stop_event, peacetime_done, cfg_safe_get, format_duration, finish_window, clear_window_finish
+from detection.evaluate import load_detectors, run_peacetime, run_wartime, generate_allowlists, save_results, load_global_allowlist, allowlist_shadows, attach_allowlist_variants, wartime_stop_event, transfer_complete_event, request_wartime_stop, reset_wartime_stop, peacetime_stop_event, request_peacetime_stop, reset_peacetime_stop, peacetime_done, cfg_safe_get, format_duration, finish_window, clear_window_finish
 from detection.detector_base.readfile import readjson, log_end_offset
 from detection.detector_base.feature_extraction import normalize_name, normalize_tunneling_domains, get_registered_domain, parse_subdomain_case
 from config.dns_config_generator import generate_all_configs, BIND_SERVERS, RNDC_CONTAINER_KEY_PATH
@@ -1391,7 +1391,7 @@ class RunControl:
             if action == "stop_run":
                 logger.warning("[!] Dashboard: stop requested - evaluating the current window, then ending the run")
                 self.stop_requested.set()
-                peacetime_stop_event.set()
+                request_peacetime_stop("user_stop")
                 if self._window_open:
                     request_wartime_stop("user_stop")
             elif action == "skip_config":
@@ -2032,7 +2032,7 @@ def run_peacetime_phase(
         logger.info(f"[+] Peacetime started: Running for {format_duration(peacetime_duration)}...")
         set_phase("peacetime")
         
-        peacetime_stop_event.clear()
+        reset_peacetime_stop()
         peacetime_done.clear()
         
         # Start timer that will signal peacetime to stop
@@ -3155,7 +3155,7 @@ def main():
     install_signal_handlers()
     
     # Reset events
-    peacetime_stop_event.clear()
+    reset_peacetime_stop()
     peacetime_done.clear()
     wartime_stop_event.clear()
     

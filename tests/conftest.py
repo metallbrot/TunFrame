@@ -11,6 +11,7 @@ def _reset_phase_events():
     for event in (ev.wartime_stop_event, ev.peacetime_stop_event, ev.peacetime_done):
         event.clear()
     ev.reset_wartime_stop()
+    ev.reset_peacetime_stop()
     ev.clear_window_finish()
 
 

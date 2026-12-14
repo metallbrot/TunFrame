@@ -227,10 +227,30 @@ def attach_allowlist_variants(results: list, shadow_results: list, plan: list) -
         result["allowlist_variants"] = variants
 
 
+def _drain_target(log_generator, what: str) -> int:
+    """Where a phase that has ended must have read the log to: its size right now.
+
+    A generator without ``path`` (tests) gives 0, so the phase ends at once.
+    """
+    path = getattr(log_generator, "path", None)
+    target = log_end_offset(path) if path else 0
+    behind = target - getattr(log_generator, "offset", target)
+    logger.info(f"[+] {what} - finishing after catching up with the log ({max(behind, 0) / 1e6:.1f} MB behind)")
+    return target
+
+
+def _caught_up(log_generator, target: int) -> bool:
+    return getattr(log_generator, "offset", target) >= target
+
+
 def run_peacetime(detectors: list, log_generator, tunneling_domains: set,
                   subdomain_case: str = DEFAULT_SUBDOMAIN_CASE, rules: Rules = None) -> tuple:
     """Run peacetime phase to build allowlists.
 
+    Ends like a wartime window: when the phase timer sets
+    ``peacetime_stop_event``, the loop still reads the log up to where it
+    ended at that moment, so every line logged during peacetime builds the
+    allowlists; ``request_peacetime_stop()`` (dashboard) ends it at once.
     Sets ``peacetime_done`` when the phase has finished. ``subdomain_case``
     and ``rules``: see ``run_wartime()``. The protocol filter and domain block
     work as in wartime; with ``rules.predetector.mode: predetector`` lines
@@ -256,7 +276,12 @@ def _run_peacetime(detectors: list, log_generator, tunneling_domains: set, subdo
     
     # The caller clears peacetime_stop_event before arming the phase timer;
     # clearing it here would swallow a stop that was already signalled.
-    while not peacetime_stop_event.is_set():
+    drain_target = None
+    while _peace_stop["reason"] is None:
+        if drain_target is None and peacetime_stop_event.is_set():
+            drain_target = _drain_target(log_generator, "Peacetime is up")
+        if drain_target is not None and _caught_up(log_generator, drain_target):
+            break
         try:
             logline = next(log_generator)
         except StopIteration:
@@ -264,7 +289,10 @@ def _run_peacetime(detectors: list, log_generator, tunneling_domains: set, subdo
             break
         
         # Idle poll: the reader yields None so the stop event is re-checked.
+        # Idle after the timer means the log has been caught up.
         if logline is None:
+            if drain_target is not None:
+                break
             continue
         restore_raw_names(logline)
         raw_qname = get_fqdn(logline)  # lossless, as on the wire, for the dropped-name record
@@ -331,7 +359,12 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
             keeps reading until it has caught up with the log as it was at
             that moment (or the log is idle), and ends with the reason given
             to ``finish_window()`` (``transfer_complete`` if the event was set
-            directly). ``None`` disables this.
+            directly). ``None`` disables this. The phase timer
+            (``wartime_stop_event`` without a stop reason) ends the window the
+            same way, with ``timer``: everything the collector logged before
+            the window's time was up is evaluated, however far the loop was
+            behind. ``all_detected``, ``tunnel_blocked`` and
+            ``request_wartime_stop()`` end it at once.
         payload: ``DNSExfilPayload`` of the configuration (DNSExfiltrator mode).
             Tunnel queries are then split into init, data and dilution queries,
             and every result gets ``net_up_bytes``: the file bytes of the unique
@@ -411,17 +444,27 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
     # clearing it here would swallow a stop that was already signalled.
     interrupted = False
     stop_reason = None
+    # When the timer fires or the tunnel finishes, the window still reads the
+    # log up to where it ended at that moment (drain_target): lines the
+    # collector wrote before the end but the loop had not reached yet belong
+    # to the window. drain_reason becomes the stop reason once caught up.
     drain_target = None
+    drain_reason = None
     try:
-        while not wartime_stop_event.is_set():
-            if transfer_event is not None and transfer_event.is_set():
-                if drain_target is None:
-                    path = getattr(log_generator, "path", None)
-                    drain_target = log_end_offset(path) if path else 0
-                    logger.info("[+] Transfer complete - finishing the window after catching up with the log")
-                if getattr(log_generator, "offset", drain_target) >= drain_target:
-                    stop_reason = _finish["reason"] or "transfer_complete"
-                    break
+        while True:
+            if stop_reason is not None or _external_stop["reason"] is not None:
+                break  # all_detected, tunnel_blocked, user_skip/user_stop: end now
+            if drain_reason is None:
+                if wartime_stop_event.is_set():
+                    drain_reason = "timer"
+                elif transfer_event is not None and transfer_event.is_set():
+                    drain_reason = _finish["reason"] or "transfer_complete"
+                if drain_reason is not None:
+                    drain_target = _drain_target(
+                        log_generator, "Window time is up" if drain_reason == "timer" else "Transfer complete")
+            if drain_reason is not None and _caught_up(log_generator, drain_target):
+                stop_reason = drain_reason
+                break
             try:
                 logline = next(log_generator)
             except StopIteration:
@@ -432,8 +475,8 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
             # Idle poll: the reader yields None so the stop events are re-checked.
             # Idle after the transfer finished means the log has been caught up.
             if logline is None:
-                if drain_target is not None:
-                    stop_reason = _finish["reason"] or "transfer_complete"
+                if drain_reason is not None:
+                    stop_reason = drain_reason
                     break
                 continue
             restore_raw_names(logline)
@@ -703,6 +746,20 @@ def request_wartime_stop(reason: str) -> None:
     wartime_stop_event.set()
 peacetime_stop_event = threading.Event()
 peacetime_done = threading.Event()
+# Set by request_peacetime_stop(): peacetime ends at once instead of catching up with the log.
+_peace_stop = {"reason": None}
+
+
+def reset_peacetime_stop() -> None:
+    """Clear the peacetime stop event and any pending stop request (before the phase)."""
+    _peace_stop["reason"] = None
+    peacetime_stop_event.clear()
+
+
+def request_peacetime_stop(reason: str) -> None:
+    """End peacetime now, without catching up with the log (e.g. ``user_stop``)."""
+    _peace_stop["reason"] = reason
+    peacetime_stop_event.set()
 
 def load_detectors(detectors_path, active_detectors=None):
     """Load and instantiate detectors from ``detectors_path``.

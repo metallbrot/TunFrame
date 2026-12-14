@@ -54,7 +54,7 @@ The suite runs without Docker. Run it after every change to `main.py`, `detectio
 | `test_detector_base.py` | Confusion counts, leakage volumes, allowlist, `reset()`, feature helpers |
 | `test_wartime_evaluation.py` | Peacetime and wartime evaluation, stop reasons, malformed names, subdomain case, FPR without allowlist |
 | `test_rules.py` | Lossless query names, protocol filter and domain block (`tunnel_blocked`), suspicious features and the predetector modes |
-| `test_log_reader.py` | Collector log reader, timer and transfer-complete window ends |
+| `test_log_reader.py` | Collector log reader; timer and transfer-complete window ends, which catch up with the log first; a dashboard stop, which does not |
 | `test_config.py` | `config.yaml` validation: DNSExfiltrator configurations, durations, replays, pcaps |
 | `test_watchers.py` | Phase timers, transfer and process-end watchers, transfer progress |
 | `test_docker_commands.py` | Container commands and the generated BIND configuration (Docker is mocked) |
