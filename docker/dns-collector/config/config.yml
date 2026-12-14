@@ -3,6 +3,12 @@ global:
   trace:
     verbose: true
     log-malformed: true
+  # Every worker's input buffer, in DNS messages (default 256). The sniffers read their buffer
+  # size from here only. A worker whose buffer is full drops messages without back pressure and
+  # logs "buffer is full, N dnsmessage(s) dropped" every interval-monitor seconds (docker logs).
+  worker:
+    buffer-size: 65536
+    interval-monitor: 10
 
 # Transforms of both sniffer pipelines (TunFrame reads their output):
 #   extract     add-payload: the whole DNS message as base64 (extracted.dns_payload). TunFrame
@@ -24,7 +30,6 @@ pipelines:
       port: 53
       device: ""              # alle Interfaces
       enable-defrag-ip: true
-      chan-buffer-size: 65536
     transforms:
       filtering:
         keep-queryip-file: "/etc/dnscollector/ip_keeplist.txt"  # nur client-network IPs behalten
@@ -43,14 +48,13 @@ pipelines:
         whitelist-domains: ["\\.ip6\\.arpa"]
         threshold-entropy: 4.0
     routing-policy:
-      forward: ["console-output", "logfile-json"]
+      forward: ["logfile-json"]
 
   - name: sniffer_replay
     afpacket-sniffer:
       port: 53
       device: replay0
       enable-defrag-ip: true
-      chan-buffer-size: 65536
     # kein filtering hier
     transforms:
       extract:
@@ -68,12 +72,8 @@ pipelines:
         whitelist-domains: ["\\.ip6\\.arpa"]
         threshold-entropy: 4.0
     routing-policy:
-      forward: ["console-output", "logfile-json"]
+      forward: ["logfile-json"]
 
-
-  - name: "console-output"
-    stdout:
-      mode: "text"
 
   - name: "logfile-json"
     logfile:
