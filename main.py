@@ -857,8 +857,8 @@ def get_tunnel_replays(cfg: dict) -> list:
 
     Raises:
         ValueError: Both forms set, an entry without pcap or tunneling domains,
-            an unknown key, a domain that is not an eTLD+1, or two replays with
-            the same window name.
+            an unknown key, a domain that is not a registered domain, or
+            two replays with the same window name.
     """
     if not cfg_safe_get(cfg, ["traffic", "tunnel", "replay"], False):
         return []
@@ -1827,7 +1827,7 @@ def run_setup(cfg: dict):
     # The tunneling domains of a replay only declare the tunnel domains of its
     # pcap (the ground truth of its window); they are read only when
     # traffic.tunnel.replay is set.
-    # Fail fast (before DNS configs are generated) unless every entry is an eTLD+1.
+    # Fail fast (before DNS configs are generated) unless every entry is a registered domain.
     replays = get_tunnel_replays(cfg)
     replay_active = bool(replays)
     # Values that reach tcpreplay through a shell or the metrics: validate them before anything starts.

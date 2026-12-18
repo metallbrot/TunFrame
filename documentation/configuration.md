@@ -33,7 +33,7 @@ See [Run lifecycle](run-lifecycle.md) for what happens in each phase.
 
 | Key | Type | Description | Default |
 | --- | --- | --- | --- |
-| `allowlist.global_allowlist_path` | path | Global allowlist, e.g. the Tranco top 1M. One domain per line, CSV such as `rank,domain`, tab or space separated columns, `#` comments. Entries are reduced to their registered domain (`ads.example.net` allowlists `example.net`). A missing file aborts the run | none |
+| `allowlist.global_allowlist_path` | path | Global allowlist, e.g. the Tranco top 1M. One domain per line, CSV such as `rank,domain`, tab or space separated columns, `#` comments. Entries are reduced to their registered domain (`ads.example.net` allowlists `example.net`); a reverse DNS entry covers only its own zone, so `192.in-addr.arpa` does not allowlist the /24 zones below it (see [Registered domains](detectors.md#registered-domains)). A missing file aborts the run | none |
 
 Lines of allowlisted domains never reach a detector. Do not allowlist a tunneling domain: it could never be detected (its traffic is reported separately and counts as leaked).
 
@@ -81,7 +81,7 @@ traffic:
         name: "dnscat2"
 ```
 
-Each tunneling domain must be a registered domain (eTLD+1 per the ICANN section of the Public Suffix List; private suffixes such as `duckdns.org` do not count), e.g. `example.co.uk`, not `tunnel.example.co.uk`. A reverse DNS domain is its zone, at most a /24 or /48, e.g. `2.0.192.in-addr.arpa` (see [Detectors](detectors.md#log-lines)).
+Each tunneling domain must be a registered domain (eTLD+1 per the ICANN section of the Public Suffix List; private suffixes such as `duckdns.org` do not count), e.g. `example.co.uk`, not `tunnel.example.co.uk`. A reverse DNS domain is its zone, at most a /24 or /48, e.g. `2.0.192.in-addr.arpa` (see [Registered domains](detectors.md#registered-domains)); `192.in-addr.arpa` does not cover the /24 zones below it.
 
 ### Replay speed
 

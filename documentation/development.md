@@ -21,7 +21,7 @@ TunFrame/
 │   ├── wire.py                    # Parses the raw DNS message the collector adds (exact labels, types, RDLENGTH, EDNS)
 │   ├── detector_base/
 │   │   ├── detector_base.py       # Detector base class and metrics
-│   │   ├── feature_extraction.py  # Helpers for DNS-collector events, eTLD+1 handling
+│   │   ├── feature_extraction.py  # Helpers for DNS-collector events, registered domains
 │   │   ├── metrics.py             # TPR / FPR helpers
 │   │   └── readfile.py            # Follows the DNS-collector JSON log
 │   └── detectors/                 # One directory per detection method (only MarkAll is versioned)
@@ -91,7 +91,7 @@ Both are self-contained Python re-implementations of the client and server logic
 
 ## Dependencies
 
-`tldextract` is pinned in both `requirements.txt` and `docker/dnsexfiltrator-server/requirements.txt`: the Public Suffix List snapshot bundled with that version defines the registered domains (eTLD+1) used for ground truth, allowlists, alarms and the server's domain check. Change both pins together. The [reverse-zone rule](detectors.md#log-lines) on top of it exists only in `split_name()`.
+`tldextract` is pinned in both `requirements.txt` and `docker/dnsexfiltrator-server/requirements.txt`: the Public Suffix List snapshot bundled with that version defines the registered domains (eTLD+1) used for ground truth, allowlists, alarms and the server's domain check. Change both pins together. The [reverse-zone rule](detectors.md#registered-domains) on top of it exists only in `split_name()`.
 
 The BIND and DNS-collector images in `docker/docker-compose.yml` are pinned by digest, so every run uses the same resolver and collector versions (the git commit in `run_info` identifies them). To update, pull the new image, take its digest from `docker image inspect --format '{{index .RepoDigests 0}}' <image>`, replace it in the compose file and rerun a short experiment.
 

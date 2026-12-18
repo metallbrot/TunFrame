@@ -232,9 +232,9 @@ def printable(text) -> str:
     """
     return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" for c in str(text))
 
-# Single source of truth for the eTLD+1 aggregation key. Offline (bundled PSL
-# snapshot of the pinned tldextract version, no fetch, no cache) so results are
-# reproducible; ICANN section only, private suffixes such as duckdns.org or
+# Single source of truth for the public suffixes behind the registered domain.
+# Offline (bundled PSL snapshot of the pinned tldextract version, no fetch, no
+# cache) so results are reproducible; ICANN section only, private suffixes such as duckdns.org or
 # github.io are NOT treated as public suffixes.
 # Keep in sync with PSL_EXTRACT in docker/dnsexfiltrator-server/volume/dnsExfiltrator.py.
 # The server has no copy of the reverse-zone rule below: main.validate_dnsexfil_domains()
@@ -337,7 +337,7 @@ def subdomain_labels(name) -> list:
 #              with DNS 0x20 encoding (draft-vixie-dnsext-dns0x20), e.g. at
 #              the egress or authoritative side
 # Only the labels left of the registered domain change; the registered domain
-# keeps its case, and the eTLD+1 key is lowercased anyway (normalize_name).
+# keeps its case, and the aggregation key is lowercased anyway (normalize_name).
 SUBDOMAIN_CASES = ("preserve", "lowercase", "uppercase", "0x20")
 DEFAULT_SUBDOMAIN_CASE = "preserve"
 
@@ -430,7 +430,7 @@ def normalize_tunneling_domains(domains) -> list:
         list: Normalised domains, deduplicated, in configured order.
 
     Raises:
-        ValueError: If an entry has no valid public suffix or is not an eTLD+1.
+        ValueError: If an entry has no valid public suffix or is not a registered domain.
     """
     result = []
     for entry in domains or []:
@@ -447,7 +447,7 @@ def normalize_tunneling_domains(domains) -> list:
 
 
 def _domain_list_entry(line: str) -> str:
-    """Return the eTLD+1 of one domain-list line, or ``""`` if there is none.
+    """Return the registered domain of one domain-list line, or ``""`` if there is none.
 
     Supported formats: one domain per line, CSV such as Tranco's
     ``rank,domain``, tab- or space-separated columns (hosts-file style), and
@@ -464,7 +464,7 @@ def _domain_list_entry(line: str) -> str:
 
 
 def load_domain_list(path) -> set:
-    """Load a domain list (e.g. Tranco top-1M) as a set of eTLD+1 keys.
+    """Load a domain list (e.g. Tranco top-1M) as a set of registered domains.
 
     Empty lines and ``#`` comments are skipped; entries without a registered
     domain are dropped. See ``_domain_list_entry()`` for the line formats.
@@ -479,7 +479,7 @@ def load_domain_list(path) -> set:
 
 
 def get_registered_domain(event: Dict) -> str:
-    """Return the registered domain (eTLD+1) of the query name, or ``""``."""
+    """Return the registered domain of the query name, or ``""`` (see ``registered_domain()``)."""
     return registered_domain(get_fqdn(event))
 
 def longest_common_substring(s1: str, s2: str) -> int:

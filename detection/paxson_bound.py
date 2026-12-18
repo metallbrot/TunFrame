@@ -6,9 +6,10 @@ Comprehensive Bounds on Surreptitious Communication Over DNS" (USENIX Security
 thresholds, no fast filter (§6.4), no cached-query filter (§6.1) and no
 inspected-domain list (§6.6).
 
-Per group of queries (default key: client and registered domain, eTLD+1) three
-streams are encoded reversibly and compressed with several lossless
-compressors; the smallest output of each stream counts:
+Per group of queries (default key: client and registered domain, i.e. eTLD+1 or,
+for reverse DNS names, the zone of at most a /24 or /48) three streams are
+encoded reversibly and compressed with several lossless compressors; the
+smallest output of each stream counts:
 
     I_name = min(A, B)
         A = best(b"..".join(names) + b"..")
@@ -27,7 +28,7 @@ Letter case (``resolve_case``): case is kept, as in the paper, unless the
 configuration guarantees that it cannot carry information; then names are
 lowercased. In keep mode the name is the whole query name as captured, because
 the case of the registered domain itself carries information (§5.3). In
-lowercase mode it is the query name minus the eTLD+1.
+lowercase mode it is the query name minus the registered domain.
 
 Like the paper, the bound does not count the few bits a decoder would need to
 know which compressor and which variant (A/B) won, nor the stream lengths.
@@ -427,6 +428,8 @@ def _case_labels(labels: list, case: str) -> list:
     A dotted label can straddle the registered domain. Under a reverse zone
     (``5.2|0|192|in-addr|arpa``) all labels are then kept, so that the bytes
     left of the zone, which ``tunframe.name_payload`` counts, enter the bound.
+    Known limit: for any other straddled domain (``x.tunnel|com``) no label is
+    kept, so the bound misses those bytes (documentation/detectors.md#paxson-bound).
     """
     if case == CASE_KEEP:
         return labels
@@ -671,7 +674,7 @@ def _rate(nbytes, first_ns, last_ns):
 class PaxsonWindow:
     """Collects the tunnel queries and responses of one window and computes the Paxson bounds.
 
-    Groups are (client, eTLD+1) of the window's tunnel domains. For every
+    Groups are (client, registered domain) of the window's tunnel domains. For every
     line, ``leaked_mask`` has bit ``i`` set if it got past detector ``i`` (its
     domain was allowlisted or not yet flagged), so each detector's bound covers
     exactly the lines that passed before its alarm. Queries give the uplink
