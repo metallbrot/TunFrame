@@ -217,6 +217,24 @@ def test_0x20_case_is_mixed_and_shared_by_query_and_response():
     assert query == response.replace('.tunnel.com', '.Tunnel.com')
 
 
+def test_subdomain_case_covers_the_owner_names_of_answers():
+    class Answers(Never):
+        def detect(self, logline):
+            rr = logline["dns"]["resource-records"]["an"][0]
+            self.seen = (logline["dns"]["qname"], rr["name"], rr["rdata"])
+
+    def seen(case):
+        det = Answers()
+        wartime([det], gen([resp(b"aB\xe4cdefgh.Tunnel.com", [{"rdatatype": "TXT", "rdata": "MiXed"}])]), subdomain_case=case)
+        return det.seen
+
+    assert seen("preserve") == ("aB\xe4cdefgh.Tunnel.com",) * 2 + ("MiXed",)
+    assert seen("uppercase") == ("AB\xe4CDEFGH.Tunnel.com",) * 2 + ("MiXed",)
+    qname, owner, rdata = seen("0x20")
+    assert qname == owner != "aB\xe4cdefgh.Tunnel.com"
+    assert rdata == "MiXed"
+
+
 def test_subdomain_case_applies_in_peacetime():
     det = Recorder()
     ev.run_peacetime([det], gen([evt('ab.Example.org')]), set(), subdomain_case='uppercase')

@@ -18,7 +18,8 @@ every line carries the whole DNS message base64-encoded. ``parse()`` walks it
 with the same structural rules as the collector (compression pointers only to
 prior data, names of at most 255 bytes, label types 0x40/0x80 invalid) and
 keeps every field as it was on the wire. It never raises: a message that ends
-early comes back with what was read and ``error`` set.
+early comes back with what was read and ``error`` set. No byte is lost: what
+belongs to no complete question or record is kept in ``rest``.
 """
 import base64
 import binascii
@@ -27,7 +28,8 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 HEADER_LEN = 12
-TYPE_OPT = 41
+TYPE_A, TYPE_NS, TYPE_CNAME, TYPE_SOA, TYPE_PTR, TYPE_MX, TYPE_TXT = 1, 2, 5, 6, 12, 15, 16
+TYPE_AAAA, TYPE_SRV, TYPE_DNAME, TYPE_OPT, TYPE_SVCB, TYPE_HTTPS = 28, 33, 39, 41, 64, 65
 MAX_NAME_WIRE = 255   # RFC 1035: length octets + label bytes + root octet
 
 
@@ -50,6 +52,7 @@ class Record:
     ttl: int
     rdlength: int               # RDLENGTH as sent
     rdata: bytes                # the RDLENGTH bytes as sent (compressed names stay compressed)
+    rdata_offset: int = 0       # where the RDATA starts in the message (compressed names point into it)
 
 
 @dataclass
@@ -61,6 +64,7 @@ class Opt:
     z: int                      # the 15 remaining flag bits
     rdlength: int               # all options (code, length, data) on the wire
     options: List[Tuple[int, bytes]] = field(default_factory=list)
+    rdata: bytes = b""          # all options as sent, also where they break the option format
 
 
 @dataclass
@@ -78,6 +82,7 @@ class WireMessage:
     additional: List[Record] = field(default_factory=list)   # without the OPT record
     opt: Optional[Opt] = None
     error: Optional[str] = None  # why parsing stopped early, None if the whole message was read
+    rest: bytes = b""           # bytes after the last completely read question or record (trailing or cut off)
 
     @property
     def qr(self) -> bool:
@@ -162,12 +167,13 @@ def _record(payload: bytes, offset: int) -> Tuple[Record, int]:
     offset += 10
     if offset + rdlength > len(payload):
         raise WireError("RDATA runs past the end of the message")
-    return Record(owner, rtype, rclass, ttl, rdlength, bytes(payload[offset:offset + rdlength])), offset + rdlength
+    return (Record(owner, rtype, rclass, ttl, rdlength, bytes(payload[offset:offset + rdlength]), offset),
+            offset + rdlength)
 
 
 def _opt(rr: Record) -> Opt:
     opt = Opt(udp_size=rr.rclass, ext_rcode=rr.ttl >> 24, version=(rr.ttl >> 16) & 0xFF,
-              do=bool(rr.ttl & 0x8000), z=rr.ttl & 0x7FFF, rdlength=rr.rdlength)
+              do=bool(rr.ttl & 0x8000), z=rr.ttl & 0x7FFF, rdlength=rr.rdlength, rdata=rr.rdata)
     data, i = rr.rdata, 0
     while i + 4 <= len(data):
         code, length = struct.unpack_from("!HH", data, i)
@@ -182,13 +188,15 @@ def parse(payload: bytes) -> Optional[WireMessage]:
     Sections are read in order; when one breaks off, ``error`` says why and
     the sections read so far are kept. A second OPT record is kept as an
     ordinary additional record (the collector marks such a packet malformed).
+    ``rest`` holds the bytes that belong to no complete question or record:
+    trailing bytes, or everything from the one that broke off.
     """
     if not isinstance(payload, (bytes, bytearray)) or len(payload) < HEADER_LEN:
         return None
     msg = WireMessage(length=len(payload))
     (msg.id, msg.flags, msg.qdcount, msg.ancount,
      msg.nscount, msg.arcount) = struct.unpack_from("!HHHHHH", payload, 0)
-    offset = HEADER_LEN
+    offset = done = HEADER_LEN   # done: end of the last complete question or record
     try:
         for _ in range(msg.qdcount):
             labels, offset = read_name(payload, offset)
@@ -197,6 +205,7 @@ def parse(payload: bytes) -> Optional[WireMessage]:
             qtype, qclass = struct.unpack_from("!HH", payload, offset)
             offset += 4
             msg.questions.append(Question(labels, qtype, qclass))
+            done = offset
         for section, count in (("answer", msg.ancount), ("authority", msg.nscount), ("additional", msg.arcount)):
             for _ in range(count):
                 rr, offset = _record(payload, offset)
@@ -204,9 +213,57 @@ def parse(payload: bytes) -> Optional[WireMessage]:
                     msg.opt = _opt(rr)
                 else:
                     getattr(msg, section).append(rr)
+                done = offset
     except WireError as e:
         msg.error = str(e)
+    msg.rest = bytes(payload[done:])
     return msg
+
+
+def name_text(labels) -> str:
+    """Labels joined with ``.``, one Latin-1 character per byte (the root name is ``""``)."""
+    return ".".join(label.decode("latin-1") for label in labels)
+
+
+# Types whose RDATA is fixed-width numbers followed by one name: struct format of the numbers.
+_NAME_RDATA = {TYPE_CNAME: "!", TYPE_NS: "!", TYPE_PTR: "!", TYPE_DNAME: "!", TYPE_MX: "!H", TYPE_SRV: "!HHH"}
+# Types the collector decodes to text that TunFrame keeps, with the only valid RDLENGTH if it is fixed.
+_COLLECTOR_TEXT = {TYPE_A: 4, TYPE_AAAA: 16, TYPE_SOA: None, TYPE_SVCB: None, TYPE_HTTPS: None}
+
+
+def rdata_text(payload: bytes, rr: Record) -> Optional[str]:
+    """The RDATA of a record as text, one Latin-1 character per byte, in the collector's format.
+
+    * CNAME, NS, PTR, DNAME: the target name; MX and SRV: the numbers and the
+      target name, separated by spaces.
+    * TXT: all strings concatenated, without their length octets.
+    * A, AAAA, SOA, SVCB, HTTPS: ``None``, the collector's text is kept.
+    * Every other type (``"-"`` in the collector's JSON), and RDATA that breaks
+      the format of its type: the RDATA as sent.
+    """
+    raw = rr.rdata.decode("latin-1")
+    if rr.rtype in _COLLECTOR_TEXT:
+        return None if _COLLECTOR_TEXT[rr.rtype] in (None, rr.rdlength) else raw
+    if rr.rtype == TYPE_TXT:
+        out, i = [], 0
+        while i < len(raw):
+            end = i + 1 + rr.rdata[i]
+            if end > len(raw):
+                return raw
+            out.append(raw[i + 1:end])
+            i = end
+        return "".join(out)
+    if rr.rtype in _NAME_RDATA:
+        numbers = _NAME_RDATA[rr.rtype]
+        start = rr.rdata_offset + struct.calcsize(numbers)
+        try:
+            labels, end = read_name(payload, start)
+        except WireError:
+            return raw
+        if end != rr.rdata_offset + rr.rdlength:
+            return raw
+        return " ".join([str(n) for n in struct.unpack_from(numbers, rr.rdata)] + [name_text(labels)])
+    return raw
 
 
 def payload_of(event) -> Optional[bytes]:
@@ -236,16 +293,18 @@ def channel_bytes(msg: WireMessage, name_payload: int) -> dict:
             (computed by the caller, which knows the registered domain).
 
     Returns:
-        dict: For a query ``{"name", "edns", "records"}``, for a response
-        ``{"answer", "authority", "additional", "edns"}``. ``edns`` is the
+        dict: For a query ``{"name", "edns", "records", "rest"}``, for a response
+        ``{"answer", "authority", "additional", "edns", "rest"}``. ``edns`` is the
         OPT RDLENGTH (every option with its code and length), a record counts
-        its RDLENGTH (``records``, i.e. records in a query, also its owner name).
+        its RDLENGTH (``records``, i.e. records in a query, also its owner name),
+        ``rest`` the bytes outside every complete question and record.
     """
     edns = msg.opt.rdlength if msg.opt else 0
     if not msg.qr:
         records = sum(name_wire_length(rr.owner) + rr.rdlength for _, rr in msg.records())
-        return {"name": name_payload, "edns": edns, "records": records}
+        return {"name": name_payload, "edns": edns, "records": records, "rest": len(msg.rest)}
     out = {section: sum(rr.rdlength for rr in getattr(msg, section))
            for section in ("answer", "authority", "additional")}
     out["edns"] = edns
+    out["rest"] = len(msg.rest)
     return out
