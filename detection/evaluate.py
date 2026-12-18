@@ -18,6 +18,7 @@ from detection.detector_base.feature_extraction import (
     is_dotted_label, line_channels, channel_total,
     DEFAULT_SUBDOMAIN_CASE, apply_subdomain_case_to_event,
 )
+from detection.exfil_payload import NET_DOWN_BYTES
 from detection.predetector import Rules, SuspiciousCounts, annotate_suspicious
 from detection.protocol_filter import ProtocolFilter, LIVE
 import json
@@ -567,7 +568,7 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
                 if paxson is not None and istunnel:
                     paxson.add_event(logline, raw_qname, domain, _leak_mask(detectors, domain))
 
-                # Net leakage per detector: data chunks that passed before its alarm
+                # Exact ULV per detector: data chunks that passed before its alarm
                 # (same rule as traffic_volume_up_bytes: the alarming line is not counted).
                 if chunk is not None and chunk[0] == "data":
                     for i, detector in enumerate(detectors):
@@ -616,7 +617,7 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
             active = counts["tunnel_active_seconds"]
             counts["net_rate_bytes_per_s"] = net / active if active > 0 else None
             counts["paxson_net_ratio"] = counts["paxson_bound_bytes"] / net
-    # Net leak: one variable for every tunnel window. DNSExfiltrator windows decode the file bytes
+    # ULV (net_up_bytes) in every tunnel window. Exact: DNSExfiltrator windows decode the file bytes
     # exactly; windows without a decoder (tunnel replays) use the Paxson bound.
     paxson_net = payload is None and paxson_per_detector is not None and counts.get("tunnel_queries", 0) > 0
     if payload is not None:
@@ -625,10 +626,14 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
         counts["tunnel_net_up_bytes"] = counts["paxson_bound_bytes"]
         counts["net_rate_bytes_per_s"] = counts.get("exfil_rate_bytes_per_s")
         counts["tunnel_net_method"] = "paxson_bound"
-    # Net downlink (C2) leak: no decoder reads the responses of any tool, so it is the downlink
-    # Paxson bound in every window with tunnel responses.
-    paxson_down = paxson_per_detector is not None and counts.get("tunnel_responses", 0) > 0
-    if paxson_down:
+    # Net downlink (C2) leak, by the same rule: exact in DNSExfiltrator windows (the answers carry
+    # no data), the downlink Paxson bound in tunnel replays (0 without tunnel responses).
+    paxson_down = payload is None and paxson_per_detector is not None and (
+        paxson_net or counts.get("tunnel_responses", 0) > 0)
+    if payload is not None:
+        counts["tunnel_net_down_bytes"] = NET_DOWN_BYTES
+        counts["tunnel_net_down_method"] = "decoded"
+    elif paxson_down:
         counts["tunnel_net_down_bytes"] = counts["paxson_down_bound_bytes"]
         counts["tunnel_net_down_method"] = "paxson_bound"
 
@@ -651,7 +656,10 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
             result["net_volume_method"] = "expansion_factor"
         if paxson_per_detector is not None:
             result.update(paxson_per_detector[i])
-        if paxson_down:
+        if payload is not None:
+            result["net_down_bytes"] = NET_DOWN_BYTES
+            result["net_down_method"] = "decoded"
+        elif paxson_down:
             result["net_down_bytes"] = paxson_per_detector[i]["paxson_down_bytes"]
             result["net_down_method"] = "paxson_bound"
         results.append(result)

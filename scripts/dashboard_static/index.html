@@ -82,7 +82,7 @@
   </section>
 
   <section class="card span-12" id="detectors-card" aria-labelledby="h-detectors">
-    <h2 id="h-detectors">Detectors <span class="muted small" id="det-sub">means over the finished configurations · click a column to sort, a row to select</span>
+    <h2 id="h-detectors">Detectors <span class="muted small" id="det-sub"></span>
       <span class="spacer"></span>
       <span role="group" aria-label="Ranking" id="det-mode" class="seg" hidden>
         <button data-mode="wartime" aria-pressed="true">Wartime</button><button data-mode="benign" aria-pressed="false">Benign-only</button></span></h2>
@@ -100,8 +100,7 @@
       <div class="subgrid">
         <div><h3>Precision, recall and F1 by configuration</h3><div class="chart" id="chart-det-prf"></div></div>
         <div><h3>Leaked before the alarm <span class="muted small">lower is better</span><span class="spacer"></span>
-          <span role="group" aria-label="Leak measure" id="det-leak-mode" class="seg">
-            <button data-leak="bytes" aria-pressed="true">Bytes</button><button data-leak="share" aria-pressed="false">Share</button></span></h3>
+          <span role="group" aria-label="Leak measure" id="det-leak-mode" class="seg"></span></h3>
           <div class="chart" id="chart-det-leak"></div></div>
       </div>
       <h3>Per configuration</h3>
@@ -111,7 +110,7 @@
   </section>
 
   <section class="card span-12" id="configrank-card" aria-labelledby="h-configrank">
-    <h2 id="h-configrank">Configuration ranking <span class="muted small">which configuration exfiltrated the most data across all detectors · click a column to sort (first click: most evasive first)</span></h2>
+    <h2 id="h-configrank">Configuration ranking <span class="muted small">leaked volume before the alarm, mean over all detectors · Exact: DNSExfiltrator, Paxson: tunnel replays (not comparable with each other) · click a column to sort (first click: most evasive first)</span></h2>
     <div class="table-wrap"><table id="config-rank"></table></div>
   </section>
 
@@ -146,8 +145,7 @@
 
   <section class="card span-6" id="tradeoff-card" aria-labelledby="h-tradeoff">
     <h2 id="h-tradeoff">Leakage over false alarms <span class="muted small" id="tradeoff-sub">lower left is better</span><span class="spacer"></span>
-      <span role="group" aria-label="Leakage measure" id="tradeoff-y" class="seg">
-        <button data-y="net_up_bytes" aria-pressed="true">Net leak</button><button data-y="ulv_percent" aria-pressed="false">ULV %</button><button data-y="traffic_volume_down_bytes" aria-pressed="false">DLV</button><button data-y="dlv_percent" aria-pressed="false">DLV %</button></span>
+      <span role="group" aria-label="Leakage measure" id="tradeoff-y" class="seg"></span>
       <span role="group" aria-label="Points" id="tradeoff-mode" class="seg">
         <button data-mode="means" aria-pressed="true">Detector means</button><button data-mode="configs" aria-pressed="false">Per configuration</button></span></h2>
     <div class="chart" id="chart-tradeoff"></div>
