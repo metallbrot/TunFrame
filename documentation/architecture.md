@@ -40,7 +40,7 @@ The collector keeps up to `global.worker.buffer-size` (65536) DNS messages per w
 
 ### What the collector decodes, and what TunFrame reads from the raw message
 
-Every line carries the collector's JSON fields and, with `extract.add-payload` (`docker/dns-collector/config/config.yml`), the whole DNS message base64-encoded (`extracted.dns_payload`). TunFrame parses that message itself ([`detection/wire.py`](../detection/wire.py)) wherever the JSON of DNS-collector v3.3.9 is lossy:
+Every line carries the collector's JSON fields and, through `extract.add-payload` (`docker/dns-collector/config/config.yml`), the whole DNS message base64-encoded (`extracted.dns_payload`). TunFrame parses that message itself ([`detection/wire.py`](../detection/wire.py)) wherever the JSON of DNS-collector v3.3.9 is lossy:
 
 | Collector JSON | Behaviour (v3.3.9, `dnsutils/dns_parser.go`, `edns_parser.go`) | TunFrame |
 | --- | --- | --- |
@@ -51,6 +51,6 @@ Every line carries the collector's JSON fields and, with `extract.add-payload` (
 | `dns.malformed-packet` | set when a name breaks the rules (pointer not to prior data, label type 0x40/0x80, name over 255 bytes), a section runs past the end, a second OPT or an OPT with a non-root name, an ECS option with an unknown family, an SVCB/HTTPS record with a compressed target name (RFC 9460 forbids it; Apple's resolvers send it, BIND rejects it too); for a truncated response (`tc`) only when records are cut off | used as is by the protocol filter ([Detectors](detectors.md#what-reaches-detect)) |
 | `dns.rcode` | `"-"` for queries; with EDNS the full extended RCODE (e.g. `BADCOOKIE`) | as is |
 
-The collector does not change letter case (its `normalize` transform is off). Lines without `dns_payload` (logs of older runs) fall back to the collector's base64 copy of the name and its textual RDATA.
+The collector does not change letter case (its `normalize` transform is off). The raw message is required: a line without `dns_payload` ends the run with `MissingRawMessage` (`extract.add-payload` is off), so logs recorded without it cannot be evaluated. Only a packet the collector marked as malformed may be empty; the protocol filter drops it.
 
 Live metrics (DNS rates, record details, transfer progress, CPU and memory per container) are sampled from the same log, the DNSExfiltrator server log and `docker stats` by [`detection/monitoring.py`](../detection/monitoring.py); they never influence what the detectors see.

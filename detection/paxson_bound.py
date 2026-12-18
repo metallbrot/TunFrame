@@ -42,13 +42,11 @@ from dataclasses import dataclass, field
 from importlib import metadata as _metadata
 from typing import Callable, Iterable, Optional
 
-import dns.rdataclass
-import dns.rdatatype
 import pyppmd
 
 from detection import wire
 from detection.detector_base.feature_extraction import (
-    split_name, ascii_lower, is_raw_qname, qtype_num, json_safe_get, is_response, registered_domain, wire_bytes,
+    split_name, ascii_lower, qtype_num, json_safe_get, is_response, registered_domain, wire_bytes,
 )
 
 # Assumed timing resolution of the attacker (§5.3: median jitter 32 ms, a quarter of clients < 10 ms).
@@ -202,7 +200,7 @@ class Query:
     cache_hit: Optional[bool] = None
     labels: Optional[tuple] = None   # wire labels, only for a name with a dot inside a label
     qclass: int = 1
-    hop: bytes = b""                 # hop-by-hop fields (hop_record()), empty without the raw message
+    hop: bytes = b""                 # hop-by-hop fields (hop_record()); empty for a Query built by hand
 
 
 _RFC3339 = re.compile(r"^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:\d{2})$")
@@ -229,54 +227,23 @@ def parse_timestamp_ns(text: str) -> int:
     return int(base.timestamp()) * 1_000_000_000 + frac_ns
 
 
-class UnknownQueryType(ValueError):
-    """A query type mnemonic without a number (the collector's ``"UNKNOWN"``, ``"-"``)."""
-
-
-# Bucket for query types the collector could not name, in logs without the raw message
-# (TYPE0 is reserved and never a real query type).
-UNKNOWN_QTYPE = 0
-
-
-def qtype_number(qtype) -> int:
-    """Numeric RR type of a type mnemonic (``"AAAA"`` -> 28, ``"TYPE65"`` -> 65) or number.
-
-    Raises:
-        UnknownQueryType: If the type is unknown (a ``ValueError``).
-    """
-    if isinstance(qtype, int) and not isinstance(qtype, bool):
-        value = qtype
-    else:
-        try:
-            value = int(dns.rdatatype.from_text(str(qtype).strip()))
-        except Exception as e:
-            raise UnknownQueryType(f"unknown query type {qtype!r}") from e
-    if not 0 <= value <= 0xFFFF:
-        raise ValueError(f"query type {qtype!r} out of range")
-    return value
-
-
 def _strip_root(qname: str) -> str:
     return qname[:-1] if qname.endswith(".") else qname
 
 
-def query_from_event(event: dict, qname: Optional[str] = None,
-                     unknown_qtype: Optional[int] = None) -> Optional[Query]:
+def query_from_event(event: dict, qname: Optional[str] = None) -> Optional[Query]:
     """Build a ``Query`` from a DNS-collector event; ``None`` for a response.
 
-    The query type is the number from the raw message (``tunframe.qtype_num``)
-    when the line has one, else the collector's mnemonic (``dns.qtype``).
+    Type, class and hop-by-hop fields come from the raw message
+    (``restore_raw_names()``).
 
     Args:
         event: Parsed DNS-collector event.
         qname: The query name as captured. Pass it when the event's
             ``dns.qname`` has been rewritten (``apply_subdomain_case_to_event``).
-        unknown_qtype: Number to use for a mnemonic without one instead of
-            raising (see ``UNKNOWN_QTYPE``).
 
     Raises:
-        ValueError: Missing query name, timestamp or an unknown query type
-            (``UnknownQueryType``, unless ``unknown_qtype`` is given).
+        ValueError: Missing query name or question, or a missing timestamp.
     """
     if is_response(event):
         return None
@@ -285,34 +252,18 @@ def query_from_event(event: dict, qname: Optional[str] = None,
         raise ValueError("event has no query name")
     qtype = qtype_num(event)
     if qtype is None:
-        try:
-            qtype = qtype_number(json_safe_get(event, "dns.qtype"))
-        except UnknownQueryType:
-            if unknown_qtype is None:
-                raise
-            qtype = unknown_qtype
+        raise ValueError("message has no question")
     labels = json_safe_get(event, "tunframe.qname_labels")
-    msg = wire.wire_of(event)
+    msg = wire.wire_of(event)   # not None: qtype_num() has read it
     return Query(
         timestamp_ns=parse_timestamp_ns(json_safe_get(event, "dnstap.timestamp-rfc3339ns", "")),
         client=str(json_safe_get(event, "network.query-ip", "")),
         qname=_strip_root(name),
         qtype=qtype,
         labels=tuple(labels) if isinstance(labels, list) else None,
-        qclass=_qclass(event),
-        hop=hop_record(msg, records=True) if msg is not None else b"",
+        qclass=json_safe_get(event, "tunframe.qclass_num"),
+        hop=hop_record(msg, records=True),
     )
-
-
-def _qclass(event: dict) -> int:
-    """Numeric query class: from the raw message, else the collector's mnemonic (0 if it has none)."""
-    value = json_safe_get(event, "tunframe.qclass_num")
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    try:
-        return int(dns.rdataclass.from_text(str(json_safe_get(event, "dns.qclass", "IN")).strip()))
-    except Exception:
-        return 0
 
 
 # --------------------------------------------------------------------------- raw message encodings
@@ -374,39 +325,14 @@ def response_records(msg) -> bytes:
     return out
 
 
-def _text_records(event: dict) -> bytes:
-    """Fallback for logs without the raw message: the records as the collector wrote them (not exact)."""
-    out = b""
-    for section in ("an", "ns", "ar"):
-        rrs = [rr for rr in (json_safe_get(event, f"dns.resource-records.{section}") or []) if isinstance(rr, dict)]
-        out += len(rrs).to_bytes(2, "big")
-        for rr in rrs:
-            try:
-                rtype = qtype_number(rr.get("rdatatype"))
-            except ValueError:
-                rtype = UNKNOWN_QTYPE
-            ttl = rr.get("ttl") if isinstance(rr.get("ttl"), int) else 0
-            owner = str(rr.get("name", "")).encode("utf-8", "surrogateescape")
-            rdata = str(rr.get("rdata", "")).encode("utf-8", "surrogateescape")
-            out += rtype.to_bytes(2, "big") + (ttl & 0xFFFFFFFF).to_bytes(4, "big")
-            out += len(owner).to_bytes(2, "big") + owner + len(rdata).to_bytes(2, "big") + rdata
-    return out
-
-
 @dataclass(frozen=True, slots=True)
 class Response:
     """One DNS response as the downlink bound sees it."""
     timestamp_ns: int
     client: str
     rcode: int
-    records: bytes        # response_records() (or _text_records() without the raw message)
-    hop: bytes = b""      # hop_record(records=False), empty without the raw message
-    exact: bool = True    # False: built from the collector's text
-
-
-_RCODES = {"NOERROR": 0, "FORMERR": 1, "SERVFAIL": 2, "NXDOMAIN": 3, "NOTIMP": 4, "REFUSED": 5, "YXDOMAIN": 6,
-           "YXRRSET": 7, "NXRRSET": 8, "NOTAUTH": 9, "NOTZONE": 10, "DSOTYPENI": 11, "BADSIG": 16, "BADKEY": 17,
-           "BADTIME": 18, "BADMODE": 19, "BADNAME": 20, "BADALG": 21, "BADTRUNC": 22, "BADCOOKIE": 23}
+    records: bytes        # response_records()
+    hop: bytes = b""      # hop_record(records=False)
 
 
 def response_from_event(event: dict) -> Optional[Response]:
@@ -420,10 +346,9 @@ def response_from_event(event: dict) -> Optional[Response]:
     timestamp = parse_timestamp_ns(json_safe_get(event, "dnstap.timestamp-rfc3339ns", ""))
     client = str(json_safe_get(event, "network.query-ip", ""))
     msg = wire.wire_of(event)
-    if msg is not None:
-        return Response(timestamp, client, msg.rcode, response_records(msg), hop_record(msg, records=False))
-    rcode = _RCODES.get(str(json_safe_get(event, "dns.rcode", "")), 0xFFFF)
-    return Response(timestamp, client, rcode, _text_records(event), exact=False)
+    if msg is None:
+        raise ValueError("response without a readable raw message")
+    return Response(timestamp, client, msg.rcode, response_records(msg), hop_record(msg, records=False))
 
 
 # --------------------------------------------------------------------------- case
@@ -689,7 +614,6 @@ class DownGroupBound:
     I_time: int
     I_hop: int            # hop-by-hop fields, not part of I
     L: int
-    exact: bool           # every response came with the raw message
     compressors: dict
     client: str = ""
     domain: str = ""
@@ -699,7 +623,7 @@ class DownGroupBound:
     def as_dict(self) -> dict:
         return {"client": self.client, "domain": self.domain, "I": self.I, "I_records": self.I_records,
                 "I_rcode": self.I_rcode, "I_time": self.I_time, "I_hop": self.I_hop, "L": self.L,
-                "exact": self.exact, "compressors": self.compressors}
+                "compressors": self.compressors}
 
 
 def bound_down(responses: list, compressors: Iterable[str] = DEFAULT_COMPRESSORS,
@@ -725,7 +649,7 @@ def bound_down(responses: list, compressors: Iterable[str] = DEFAULT_COMPRESSORS
         i_hop, winners["hop"] = best(s.hop, compressors)
     stamps = [r.timestamp_ns for r in responses]
     return DownGroupBound(I=i_records + i_rcode + i_time, I_records=i_records, I_rcode=i_rcode, I_time=i_time,
-                          I_hop=i_hop, L=s.count, exact=all(r.exact for r in responses), compressors=winners,
+                          I_hop=i_hop, L=s.count, compressors=winners,
                           first_ns=min(stamps), last_ns=max(stamps))
 
 
@@ -757,7 +681,6 @@ class PaxsonWindow:
     compressors: tuple = DEFAULT_COMPRESSORS
     _groups: dict = field(default_factory=dict)
     _down: dict = field(default_factory=dict)
-    qtype_fallback: int = 0   # queries whose type the log did not name (counted as UNKNOWN_QTYPE)
 
     def _check(self, domain: str) -> None:
         if domain not in self.case_by_domain:
@@ -774,23 +697,16 @@ class PaxsonWindow:
     def add_event(self, event: dict, qname: str, domain: str, leaked_mask: int) -> None:
         """Add a DNS-collector event: a query to the uplink, a response to the downlink bound.
 
-        A name restored by ``restore_raw_names()`` (one character per wire
+        The name restored by ``restore_raw_names()`` (one character per wire
         byte) is turned into the form the streams encode (UTF-8 with
         ``surrogateescape``), so the stream holds exactly the wire bytes.
         """
         if is_response(event):
             self.add_response(response_from_event(event), domain, leaked_mask)
             return
-        if isinstance(qname, str) and is_raw_qname(event):
-            qname = wire_bytes(qname, True).decode("utf-8", "surrogateescape")
-        try:
-            query = query_from_event(event, qname)
-        except UnknownQueryType:
-            # Older log without the raw message, type outside the collector's table: one
-            # bucket for all of them (under-counts I_type; counted in paxson_qtype_fallback).
-            self.qtype_fallback += 1
-            query = query_from_event(event, qname, unknown_qtype=UNKNOWN_QTYPE)
-        self.add(query, domain, leaked_mask)
+        if isinstance(qname, str):
+            qname = wire_bytes(qname).decode("utf-8", "surrogateescape")
+        self.add(query_from_event(event, qname), domain, leaked_mask)
 
     def _bound(self, queries, domain, client):
         case, reason = self.case_by_domain[domain]
@@ -868,7 +784,6 @@ class PaxsonWindow:
             "paxson_by_domain": by_domain,
             "paxson_groups": [g.as_dict() for g in up],
             "paxson_one_transfer": self.one_transfer,
-            "paxson_qtype_fallback": self.qtype_fallback,
             "paxson_up_hop_bound_bytes": sum(b.I_hop for b in up),
             "paxson_hop_queries": sum(b.hop_queries for b in up),
             "paxson_down_bound_bytes": down_total,
@@ -876,7 +791,6 @@ class PaxsonWindow:
             "paxson_down_by_domain": down_by_domain,
             "paxson_down_groups": [b.as_dict() for b in down],
             "paxson_down_hop_bound_bytes": sum(b.I_hop for b in down),
-            "paxson_down_exact": all(b.exact for b in down),
             "tunnel_active_seconds": round(active, 3),
             "exfil_rate_bytes_per_s": rate,
         }
@@ -913,7 +827,7 @@ def metadata(compressors: Iterable[str] = DEFAULT_COMPRESSORS, case_by_domain: O
         "compressors": {name: COMPRESSORS[name].params for name in compressors},
         "case": {domain: {"case": c, "reason": r} for domain, (c, r) in sorted((case_by_domain or {}).items())},
         "versions": {"python": platform.python_version(), "zlib": zlib.ZLIB_RUNTIME_VERSION,
-                     "pyppmd": _version("pyppmd"), "dnspython": _version("dnspython"),
+                     "pyppmd": _version("pyppmd"),
                      "tldextract": _version("tldextract")},
     }
 

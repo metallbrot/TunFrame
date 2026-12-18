@@ -3,10 +3,12 @@ import os
 import random
 
 import dns.edns
+import pytest
 
 import main
 from detection import paxson_bound as pb
 from detection import wire
+from detection.detector_base.feature_extraction import MissingRawMessage
 from tests.helpers import FlagTunnel, Never, gen, wartime
 from tests.test_wire import event, generic, query, response, rrset
 
@@ -49,7 +51,6 @@ def test_raw_bytes_per_channel():
 def test_downlink_bound_per_window_and_detector():
     counts, never, flag = _window()
     assert counts["paxson_tunnel_responses"] == 10
-    assert counts["paxson_down_exact"] is True
     # 3000 random RDATA bytes cannot be compressed below their size.
     assert counts["paxson_down_bound_bytes"] >= 3000
     assert never["paxson_down_bytes"] == never["net_down_bytes"] == counts["tunnel_net_down_bytes"]
@@ -76,14 +77,8 @@ def test_response_records_are_exact_and_distinct():
     assert b"\x01y\x06tunnel\x03com\x00" in pb.response_records(c)
 
 
-def test_downlink_bound_without_raw_message_is_marked_inexact():
-    e = {"dns": {"qname": "x.tunnel.com", "flags": {"qr": True}, "rcode": "NOERROR",
-                 "resource-records": {"an": [{"name": "x.tunnel.com", "rdatatype": "TXT", "ttl": 0, "rdata": "hi"}]}},
-         "network": {"query-ip": "10.0.0.1"}, "dnstap": {"timestamp-rfc3339ns": _ts(0)}}
-    r = pb.response_from_event(e)
-    assert r.exact is False and b"hi" in r.records
-    w = pb.PaxsonWindow({"tunnel.com": ("keep", "")})
-    w.add_event(e, "x.tunnel.com", "tunnel.com", 1)
-    window, det = w.finish(1)
-    assert window["paxson_down_exact"] is False
-    assert det[0]["paxson_down_bytes"] == window["paxson_down_bound_bytes"] > 0
+def test_a_window_stops_on_a_line_without_the_raw_message():
+    e = event(response(query("x.tunnel.com", "TXT"), rrset("x.tunnel.com", "TXT", '"hi"')), qname="x.tunnel.com")
+    del e["extracted"]
+    with pytest.raises(MissingRawMessage):
+        wartime([Never()], gen([e]))

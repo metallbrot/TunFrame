@@ -11,6 +11,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from detection import paxson_bound as pb  # noqa: E402
+from tests.helpers import evt, resp  # noqa: E402
+from tests.test_wire import event as raw_event  # noqa: E402
 
 MS = 1_000_000
 
@@ -152,18 +154,14 @@ class Parsing(unittest.TestCase):
             pb.parse_timestamp_ns("")
 
     def test_query_from_event(self):
-        event = {"dns": {"qname": "Ab.x.com.", "qtype": "AAAA", "flags": {"qr": False}},
-                 "network": {"query-ip": "172.16.40.40"},
-                 "dnstap": {"timestamp-rfc3339ns": "2026-11-27T13:59:15.5Z"}}
+        event = evt("Ab.x.com", qtype="AAAA", ts="2026-11-27T13:59:15.5Z")
         query = pb.query_from_event(event)
         self.assertEqual((query.qname, query.qtype, query.client), ("Ab.x.com", 28, "172.16.40.40"))
         self.assertIsNone(query.cache_hit)
         self.assertEqual(pb.query_from_event(event, "ab.x.com").qname, "ab.x.com")
-        event["dns"]["qtype"] = "NOTATYPE"
-        with self.assertRaises(ValueError):
-            pb.query_from_event(event)
-        event["dns"]["flags"]["qr"] = True
-        self.assertIsNone(pb.query_from_event(event))
+        with self.assertRaises(ValueError):   # a message without a question has no query type
+            pb.query_from_event(raw_event(b"\x12\x34\x01\x00" + b"\x00" * 8, qname="-"))
+        self.assertIsNone(pb.query_from_event(resp("Ab.x.com", [])))
 
     def test_compressor_config(self):
         self.assertEqual(pb.parse_compressors(None), pb.DEFAULT_COMPRESSORS)
@@ -205,19 +203,15 @@ class Window(unittest.TestCase):
         with self.assertRaises(ValueError):
             pb.PaxsonWindow({}).add(q("a.x.com"), "x.com", 1)
 
-    def test_unnamed_query_type_is_counted_not_fatal(self):
-        # The collector writes "UNKNOWN" for types outside its table; logs without the raw
-        # message cannot tell them apart, but the window must not crash on them.
-        case = {"x.com": pb.resolve_case("preserve", "replay")}
-        w = pb.PaxsonWindow(case)
-        event = {"dns": {"qname": "a.x.com", "qtype": "UNKNOWN", "flags": {"qr": False}},
-                 "network": {"query-ip": "10.0.0.1"}, "dnstap": {"timestamp-rfc3339ns": "2026-12-14T10:00:00Z"}}
-        w.add_event(event, "a.x.com", "x.com", 1)
-        event["tunframe"] = {"qtype_num": 65399}   # from the raw message: exact
-        w.add_event(event, "a.x.com", "x.com", 1)
-        window, _ = w.finish(1)
-        self.assertEqual(window["paxson_qtype_fallback"], 1)
-        self.assertEqual(window["paxson_tunnel_queries"], 2)
+    def test_query_types_the_collector_cannot_name_are_exact(self):
+        # The collector writes "UNKNOWN" for types outside its table; the number comes from the raw message.
+        w = pb.PaxsonWindow({"x.com": pb.resolve_case("preserve", "replay")})
+        for qtype in ("TYPE65399", "TYPE65400"):
+            event = evt("a.x.com", qtype=qtype)
+            event["dns"]["qtype"] = "UNKNOWN"
+            self.assertEqual(pb.query_from_event(event).qtype, int(qtype[4:]))
+            w.add_event(event, "a.x.com", "x.com", 1)
+        self.assertEqual(w.finish(1)[0]["paxson_tunnel_queries"], 2)
 
 
 class DottedLabels(unittest.TestCase):

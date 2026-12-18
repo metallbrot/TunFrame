@@ -11,13 +11,12 @@ global:
     interval-monitor: 10
 
 # Transforms of both sniffer pipelines (TunFrame reads their output):
-#   extract     add-payload: the whole DNS message as base64 (extracted.dns_payload). TunFrame
-#               parses it itself (detection/wire.py) for what the collector's JSON leaves out or
-#               loses: exact labels, numeric query types, RDATA of every type (the collector writes
-#               "-" for NULL, DNAME, DNSKEY, unknown, ...), EDNS options, the bytes per data channel.
-#               base64-fields dns.qname: the query name byte for byte (dns.qname as JSON text cannot
-#               hold it), the fallback when a line has no payload. restore_raw_names() in
-#               detection/detector_base/feature_extraction.py puts the name back into dns.qname.
+#   extract     add-payload: the whole DNS message as base64 (extracted.dns_payload). Required:
+#               TunFrame stops on a line without it. restore_raw_names() in
+#               detection/detector_base/feature_extraction.py parses it (detection/wire.py) for what
+#               the collector's JSON leaves out or loses: the query name byte for byte, exact labels,
+#               numeric query types, RDATA of every type (the collector writes "-" for NULL, DNAME,
+#               DNSKEY, unknown, ...), EDNS options, the bytes per data channel.
 #   suspicious  the collector's per-line flags (suspicious.*), taken over as TunFrame's suspicious
 #               features (detection/predetector.py). The values below are the collector's defaults
 #               (pkg/config/transformers.go, v3.3.9); change the thresholds here. Every run copies
@@ -36,7 +35,6 @@ pipelines:
       extract:
         enable: true
         add-payload: true
-        base64-fields: ["dns.qname"]
       suspicious:
         enable: true
         threshold-qname-len: 100
@@ -60,7 +58,6 @@ pipelines:
       extract:
         enable: true
         add-payload: true
-        base64-fields: ["dns.qname"]
       suspicious:
         enable: true
         threshold-qname-len: 100

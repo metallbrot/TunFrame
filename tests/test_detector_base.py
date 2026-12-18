@@ -34,7 +34,7 @@ def test_downlink_counts_answer_record_data():
     a_and_aaaa = d.lv_down
     d.process_line(resp('abc.tunnel.com', []), True)
     d.process_line(resp('abc.tunnel.com', [{"rdatatype": "TXT", "rdata": "hello"}]), True)
-    assert (a_and_aaaa, d.lv_down - a_and_aaaa) == (20, 5)
+    assert (a_and_aaaa, d.lv_down - a_and_aaaa) == (20, 6)   # RDLENGTH: TXT "hello" with its length octet
 
 
 def test_average_process_time_is_over_detect_calls_only():

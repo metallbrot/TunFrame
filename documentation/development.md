@@ -95,7 +95,7 @@ Both are self-contained Python re-implementations of the client and server logic
 
 The BIND and DNS-collector images in `docker/docker-compose.yml` are pinned by digest, so every run uses the same resolver and collector versions (the git commit in `run_info` identifies them). To update, pull the new image, take its digest from `docker image inspect --format '{{index .RepoDigests 0}}' <image>`, replace it in the compose file and rerun a short experiment.
 
-`pyppmd` and `dnspython` are pinned for the [Paxson bound](detectors.md#paxson-bound): the PPMd implementation determines the compressed sizes, and `dnspython` maps query type names to their numbers. Their versions are stored in every window file (`metadata.paxson_bound.versions`).
+`pyppmd` is pinned for the [Paxson bound](detectors.md#paxson-bound): the PPMd implementation determines the compressed sizes. Its version is stored in every window file (`metadata.paxson_bound.versions`). `dnspython` (`requirements-dev.txt`) only builds the DNS messages of the tests.
 
 Optional on the host: `editcap` (Wireshark) to cut the peacetime part off the benign pcap, see [Run lifecycle](run-lifecycle.md#2-peacetime-optional).
 

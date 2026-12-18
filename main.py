@@ -1213,10 +1213,10 @@ def build_and_save_metadata(
                 "source_file_bytes", "net_volume_check", "window_seconds", "tunnel_net_method",
                 "paxson_bound_bytes", "paxson_tunnel_queries", "paxson_one_transfer",
                 "tunnel_active_seconds", "exfil_rate_bytes_per_s", "net_rate_bytes_per_s", "paxson_net_ratio",
-                "paxson_by_domain", "paxson_groups", "paxson_qtype_fallback",
+                "paxson_by_domain", "paxson_groups",
                 "paxson_up_hop_bound_bytes", "paxson_hop_queries", "paxson_down_bound_bytes",
                 "paxson_tunnel_responses", "paxson_down_by_domain", "paxson_down_groups",
-                "paxson_down_hop_bound_bytes", "paxson_down_exact", "tunnel_net_down_bytes",
+                "paxson_down_hop_bound_bytes", "tunnel_net_down_bytes",
                 "tunnel_net_down_method", "dropped_lines", "dropped_queries", "dropped_tunnel_lines",
                 "dropped_other_domains_lines", "dropped_names",
                 "protocol_violation_lines", "protocol_violations_by_rule", "domain_blocked_lines", "blocked_domains",
@@ -1271,7 +1271,7 @@ def get_run_info() -> dict:
         except ImportError:  # pragma: no cover
             _pkg_version = None
         libraries = {}
-        for package in ("tldextract", "fqdn", "PyYAML", "pyppmd", "dnspython"):
+        for package in ("tldextract", "fqdn", "PyYAML", "pyppmd"):
             try:
                 libraries[package] = _pkg_version(package) if _pkg_version else ""
             except Exception:

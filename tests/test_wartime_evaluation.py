@@ -1,4 +1,5 @@
 """Peacetime and wartime evaluation (detection/evaluate.py): counts, stop reasons, name handling."""
+import base64
 import os
 import subprocess
 import sys
@@ -73,7 +74,8 @@ def test_wartime_domain_universe_excludes_peacetime_domains():
 
 def test_peacetime_skips_events_without_qname():
     no_qname = evt('x.org')
-    del no_qname['dns']['qname']
+    no_qname['extracted']['dns_payload'] = base64.b64encode(bytes.fromhex('123401000000000000000000')).decode()
+    del no_qname['dns']['qname']   # a message without a question
     count, _ = ev.run_peacetime([Never()], gen([no_qname, evt('ok.net')]), {'tunnel.com'})
     assert count == 1
 
@@ -144,18 +146,19 @@ def test_malformed_names_are_dropped_and_recorded_per_domain():
     assert (counts['dropped_lines'], counts['dropped_tunnel_lines'], counts['total_queries']) == (4, 1, 1)
     assert list(dropped) == ['tunnel.com', 'example.com', '(no registered domain)']
     assert dropped['example.com']['examples'] == ['a..x.example.com', 'a..y.example.com']
-    assert dropped['example.com']['reasons'] == {'empty label': 2}
+    # On the wire these names have a label that ends in the byte 0x2E, so they break both rules.
+    assert dropped['example.com']['reasons'] == {'non-DNS character': 2, 'empty label': 2}
     assert dropped['(no registered domain)']['reasons'] == {'no registered domain': 1}
 
 
 def test_non_dns_characters_alarm_for_every_detector_in_wartime():
     """Regression (rules.predetector.mode: predetector, default alarm_on): non-ASCII, U+FFFD, control
     characters, spaces, backslashes and '*' raise an alarm on the registered domain and never reach
-    detect(); allowlisted domains never alarm. Underscore names and long labels reach detect(); empty
-    labels and names without a registered domain are dropped."""
+    detect(); allowlisted domains never alarm. Underscore names and long labels reach detect(); names
+    without a registered domain are dropped."""
     names = ['t\u00e4.tunnel.com', 'x\ufffdy.other.org', 'c\x01d.third.net', 'a b.fourth.io', 'a\\200b.fifth.de',
-             '*.sixth.com', 'q\u00fc.allowed.com', '_dmarc.example.com', 'a' * 70 + '.example.com',
-             'a..b.example.com', 'localhost']
+             '*.sixth.com', 'q\u00fc.allowed.com', '_dmarc.example.com', 'a' * 63 + '.example.com',
+             'localhost']
     dets = [Recorder(), Recorder()]
     for d in dets:
         d.allowlist = {'allowed.com'}
@@ -168,13 +171,14 @@ def test_non_dns_characters_alarm_for_every_detector_in_wartime():
         assert r['tp'] == 1
         assert set(r['false_positives_list']) == flagged - {'tunnel.com'}
     for d in dets:
-        assert d.seen == ['_dmarc.example.com', 'a' * 70 + '.example.com']
+        assert d.seen == ['_dmarc.example.com', 'a' * 63 + '.example.com']
     assert counts['tunnel_queries'] == 1
     assert out[3] == {'tunnel.com'}
     dropped = counts['dropped_names']
     assert dropped['tunnel.com']['auto_alarm']
     assert dropped['tunnel.com']['reasons'] == {'non-DNS character': 1}
-    assert not dropped['example.com']['auto_alarm']
+    assert 'example.com' not in dropped
+    assert not dropped['(no registered domain)']['auto_alarm']
     assert 'allowed.com' not in results[0]['alarms_raised']
 
 

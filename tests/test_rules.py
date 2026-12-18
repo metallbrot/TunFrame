@@ -1,22 +1,17 @@
 """Lossless query names, the protocol filter with its domain block, and the predetector (rules.*)."""
-import base64
-
 import pytest
 
 from detection import evaluate as ev
-from detection.detector_base.feature_extraction import query_payload_bytes, restore_raw_names
+from detection.detector_base.feature_extraction import MissingRawMessage, query_payload_bytes, restore_raw_names
 from detection.predetector import Rules, RulesSuspicious, annotate_suspicious
 from detection.protocol_filter import ProtocolFilter, protocol_violation
 from tests.helpers import FlagTunnel, Never, Recorder, evt, gen, resp, wartime
 
 
-def raw(qname_bytes: bytes, **dns):
-    """A query as the collector writes it with the extract transform: dns.qname is JSON text
-    (invalid UTF-8 became U+FFFD), extracted.base64_fields holds the bytes."""
-    e = evt(qname_bytes.decode("utf-8", "replace"))
-    e["extracted"] = {"base64_fields": {"dns.qname": base64.b64encode(qname_bytes).decode()}}
-    e["dns"].update(dns)
-    return e
+def raw(qname_bytes: bytes):
+    """A query as the collector writes it: dns.qname is JSON text (invalid UTF-8 became U+FFFD),
+    extracted.dns_payload holds the message with the name's bytes."""
+    return evt(qname_bytes)
 
 
 def bad(qname, qr=False, **dns):
@@ -30,21 +25,21 @@ def bad(qname, qr=False, **dns):
 
 def test_restored_name_counts_one_byte_per_byte_instead_of_three():
     e = raw(b"t\xe4.tunnel.com")
-    assert query_payload_bytes(e) == 4          # "t" + U+FFFD (3 bytes)
+    assert e["dns"]["qname"] == "t\ufffd.tunnel.com"   # the collector's text: U+FFFD (3 bytes)
     restore_raw_names(e)
     assert e["dns"]["qname"] == "t\xe4.tunnel.com"   # one character per wire byte (Latin-1)
     assert query_payload_bytes(e) == 2          # "t" + the one byte 0xE4
 
 
-def test_restore_shows_bytes_and_keeps_events_without_the_field():
+def test_restore_shows_bytes_and_requires_the_raw_message():
     e = raw("tä.tunnel.com".encode())
     assert restore_raw_names(e)["dns"]["qname"] == "t\xc3\xa4.tunnel.com"   # UTF-8 ä is two bytes on the wire
     assert query_payload_bytes(e) == 3
-    plain = evt("a.example.com")
-    assert restore_raw_names(plain)["dns"]["qname"] == "a.example.com"
-    broken = evt("a.example.com")
-    broken["extracted"] = {"base64_fields": {"dns.qname": "not base64!"}}
-    assert restore_raw_names(broken)["dns"]["qname"] == "a.example.com"
+    for broken in ({}, {"dns_payload": None}, {"dns_payload": "not base64!"}):
+        line = evt("a.example.com")
+        line["extracted"] = broken
+        with pytest.raises(MissingRawMessage):
+            restore_raw_names(line)
 
 
 class EncodesNames(Recorder):

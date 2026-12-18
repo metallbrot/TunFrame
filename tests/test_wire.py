@@ -17,6 +17,7 @@ from detection.detector_base.feature_extraction import (
     query_name_problem, query_payload_bytes, registered_domain, restore_raw_names, subdomain_labels,
 )
 from detection.paxson_bound import query_from_event
+from detection.protocol_filter import protocol_violation
 
 
 def query(name, rdtype="A", **kwargs):
@@ -49,7 +50,7 @@ def event(msg_or_wire, qname="", qtype="A", qr=None):
     return {"dns": {"qname": qname, "qtype": qtype, "flags": {"qr": qr}},
             "network": {"query-ip": "172.16.40.40"},
             "dnstap": {"timestamp-rfc3339ns": "2026-12-14T10:00:00.000000000Z"},
-            "extracted": {"dns_payload": base64.b64encode(data).decode(), "base64_fields": {}}}
+            "extracted": {"dns_payload": base64.b64encode(data).decode()}}
 
 
 def raw_query(labels, qtype=1, qdcount=1, extra=b""):
@@ -147,10 +148,6 @@ class EventTest(unittest.TestCase):
         e = restore_raw_names(event(response(q, generic("x.tunnel.com", "NULL", b"\x00" * 700),
                                              rrset("x.tunnel.com", "TXT", '"abc" "de"'))))
         self.assertEqual(answer_payload_bytes(e), 700 + 7)
-        # Without the raw message the collector's text is all there is ("-" for NULL).
-        old = {"dns": {"qname": "x.tunnel.com", "flags": {"qr": True},
-                       "resource-records": {"an": [{"rdatatype": "NULL", "rdata": "-"}]}}}
-        self.assertEqual(answer_payload_bytes(old), 1)
 
     def test_dotted_label(self):
         e = restore_raw_names(event(raw_query([b"x.y", b"tunnel", b"com"])))
@@ -167,12 +164,18 @@ class EventTest(unittest.TestCase):
         self.assertEqual(e["dns"]["qname"], "\xff\x00\xe4.tunnel.com")
         self.assertEqual(query_payload_bytes(e), 3)
 
-    def test_fallback_without_payload(self):
-        e = {"dns": {"qname": "x", "flags": {"qr": False}},
-             "extracted": {"dns_payload": None, "base64_fields": {"dns.qname": base64.b64encode(b"\xffa.tunnel.com").decode()}}}
-        restore_raw_names(e)
-        self.assertEqual(e["dns"]["qname"], "\xffa.tunnel.com")
-        self.assertNotIn("channels", e["tunframe"])
+    def test_unreadable_malformed_packet_carries_nothing(self):
+        # Shorter than a DNS header, or empty: the protocol filter drops it, the run goes on.
+        for payload in (base64.b64encode(b"\x00" * 5).decode(), "", None):
+            for qr, direction in ((False, "up"), (True, "down")):
+                e = event(b"\x00" * 12, qname="x.tunnel.com", qr=qr)
+                e["extracted"]["dns_payload"] = payload
+                e["dns"]["malformed-packet"] = True
+                restore_raw_names(e)
+                self.assertIn("header", e["tunframe"]["wire_error"])
+                self.assertEqual(set(channel_bytes(e, direction).values()), {0})
+                self.assertEqual(query_payload_bytes(e), 0)
+                self.assertEqual(protocol_violation(e), "malformed_packet")
 
     def test_no_question(self):
         data = struct.pack("!HHHHHH", 1, 0x0100, 0, 0, 0, 0)

@@ -102,7 +102,8 @@ def test_paxson_bound_per_window_and_detector(replay_window_with_paxson):
     assert counts['paxson_tunnel_queries'] == 10
     assert counts['dropped_tunnel_lines'] == 1
     assert dropped['examples'] == ['bad..label.tunnel.com']
-    assert dropped['reasons'] == {'empty label': 1}
+    # On the wire the name has a label that ends in the byte 0x2E, so it breaks both rules.
+    assert dropped['reasons'] == {'non-DNS character': 1, 'empty label': 1}
     # The raw (case-preserved) name is measured.
     assert counts['paxson_groups'][0]['case'] == 'keep'
     assert counts['paxson_metadata']['case']['tunnel.com']['case'] == 'keep'
@@ -122,14 +123,15 @@ def test_replay_net_leak_is_the_paxson_bound(replay_window_with_paxson):
     assert counts['tunnel_net_up_bytes'] == counts['paxson_bound_bytes']
 
 
-def test_paxson_bound_includes_predetector_lines_and_excludes_dropped_ones():
+def test_paxson_bound_includes_every_line_the_predetector_flags():
     names = ['ok1.tunnel.com', 't\u00e4.tunnel.com', 't\u00e4..x.tunnel.com', 'x..y.tunnel.com', 'ok2.tunnel.com']
     lines = [evt(n, ts='2026-11-24T10:00:0%d.000000000Z' % i) for i, n in enumerate(names)]
     out = wartime([Never()], gen(lines), stop_when_all_detected=False, rules=Rules(mode="predetector"),
                   paxson=main.paxson_window_for({'global': {}}, {'tunnel.com'}, "replay"))
     counts = out[5]
-    assert counts['paxson_tunnel_queries'] == 4
-    assert counts['tunnel_queries'] == 4
-    # Every rule a name breaks is counted: t\u00e4..x breaks two.
-    assert counts['dropped_names']['tunnel.com']['reasons'] == {'non-DNS character': 2, 'empty label': 2}
+    assert counts['paxson_tunnel_queries'] == 5
+    assert counts['tunnel_queries'] == 5
+    # Every rule a name breaks is counted: "x..y" is a label with a dot byte (non-DNS character)
+    # and looks like an empty label.
+    assert counts['dropped_names']['tunnel.com']['reasons'] == {'non-DNS character': 3, 'empty label': 2}
     assert out[0][0]['paxson_up_bytes'] > 0
