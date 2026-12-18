@@ -70,7 +70,7 @@ With `dil=n` the client sends `n` dilution queries before every data query excep
 - A query without a valid reply is retried up to `retry` times; before attempt `a` it waits `retrydelay · 2^a` ms, at most 10 s. If all attempts fail, the client aborts.
 - When the server has received as many bytes as announced, it writes `outputfile.zip`, prints `File saved successfully` and resets for the next transfer.
 
-The server only answers A queries for registered domains (eTLD+1, same pinned Public Suffix List as the detectors) listed in its domain file, and ignores everything else.
+The server only answers A queries for registered domains (eTLD+1, same pinned Public Suffix List as the detectors) listed in its domain file, and ignores everything else. It does not know the [reverse-zone rule](detectors.md#registered-domains) of the detectors, so a DNSExfiltrator domain under `.arpa` aborts the run at setup.
 
 ## Client
 

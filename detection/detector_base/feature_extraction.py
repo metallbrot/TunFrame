@@ -1,8 +1,9 @@
 """Helpers for DNS-collector events, used by the harness and by detectors.
 
-The registered domain (eTLD+1) computed here is the key of ground truth,
-allowlists and alarms everywhere in TunFrame. Event fields follow
-DNS-collector's JSON output (``dns.qname``, ``dns.flags.qr``, ...).
+The registered domain (eTLD+1; for reverse DNS names the /24 or /48 zone)
+computed here is the key of ground truth, allowlists and alarms everywhere in
+TunFrame. Event fields follow DNS-collector's JSON output (``dns.qname``,
+``dns.flags.qr``, ...).
 """
 import functools
 import hashlib
@@ -231,13 +232,23 @@ def printable(text) -> str:
     """
     return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" for c in str(text))
 
-# Single source of truth for the eTLD+1 aggregation key. Offline (bundled PSL
-# snapshot of the pinned tldextract version, no fetch, no cache) so results are
-# reproducible; ICANN section only, private suffixes such as duckdns.org or
+# Single source of truth for the public suffixes behind the registered domain.
+# Offline (bundled PSL snapshot of the pinned tldextract version, no fetch, no
+# cache) so results are reproducible; ICANN section only, private suffixes such as duckdns.org or
 # github.io are NOT treated as public suffixes.
 # Keep in sync with PSL_EXTRACT in docker/dnsexfiltrator-server/volume/dnsExfiltrator.py.
+# The server has no copy of the reverse-zone rule below: main.validate_dnsexfil_domains()
+# rejects domains under .arpa.
 _EXTRACT = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None, include_psl_private_domains=False)
 _ASCII_SPACE = " \t\r\n\x0b\x0c"
+
+# Reverse DNS: suffix -> (a valid address label, most address labels in the key).
+# The zone an attacker can get delegated is typically a /24 (3 octets) or a /48
+# (12 nibbles), while the PSL rule alone would aggregate per /8 and per /4.
+_REVERSE_ZONES = {
+    "in-addr.arpa": (re.compile(r"0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-5]"), 3),
+    "ip6.arpa": (re.compile(r"[0-9a-fA-F]"), 12),
+}
 
 
 def split_name(name: str):
@@ -249,9 +260,30 @@ def split_name(name: str):
     ``a.tunnel.com/x.org`` would count as ``tunnel.com``, while the resolver
     routes it to ``com/x.org``. Query names may contain any byte, so only the
     PSL lookup on the dot-separated labels is used (``_extract_netloc()`` of the
-    pinned tldextract; tests/test_rules.py checks this). Letter case is kept.
+    pinned tldextract; tests/test_wire.py checks this). Letter case is kept.
+
+    Reverse DNS names are split at the zone that is typically delegated, not
+    one label below the suffix: ``domain`` is the run of valid address labels
+    directly left of ``in-addr.arpa`` (decimal 0-255 without leading zeros, at
+    most 3: a /24) or ``ip6.arpa`` (one hex digit, at most 12: a /48), and
+    everything left of it is the subdomain. So ``domain`` can contain dots:
+    ``5.2.0.192.in-addr.arpa`` -> ``5``, ``2.0.192``, ``in-addr.arpa``. Without
+    a valid address label next to the suffix the PSL result stays.
     """
-    return _EXTRACT._extract_netloc(name, None)
+    ext = _EXTRACT._extract_netloc(name, None)
+    zone = _REVERSE_ZONES.get(ascii_lower(ext.suffix))
+    if zone is None or not ext.domain:
+        return ext
+    valid_label, max_labels = zone
+    labels = (ext.subdomain.split(".") if ext.subdomain else []) + [ext.domain]
+    start = len(labels)
+    while start > 0 and len(labels) - start < max_labels and valid_label.fullmatch(labels[start - 1]):
+        start -= 1
+    if start == len(labels):
+        return ext
+    return tldextract.tldextract.ExtractResult(
+        subdomain=".".join(labels[:start]), domain=".".join(labels[start:]), suffix=ext.suffix,
+        is_private=ext.is_private, registry_suffix=ext.registry_suffix)
 
 
 def normalize_name(name) -> str:
@@ -270,7 +302,9 @@ def normalize_name(name) -> str:
 def registered_domain(name) -> str:
     """Return the registered domain (eTLD+1, ICANN PSL) of a name, or ``""``.
 
-    Example: ``A.b.Example.CO.uk.`` -> ``example.co.uk``. Names without a
+    Example: ``A.b.Example.CO.uk.`` -> ``example.co.uk``. For a reverse DNS name
+    it is the enclosing zone, at most a /24 or /48 (see ``split_name()``):
+    ``5.2.0.192.in-addr.arpa`` -> ``2.0.192.in-addr.arpa``. Names without a
     registrable part (``localhost``, a bare suffix) return ``""``.
     """
     ext = split_name(normalize_name(name))
@@ -303,7 +337,7 @@ def subdomain_labels(name) -> list:
 #              with DNS 0x20 encoding (draft-vixie-dnsext-dns0x20), e.g. at
 #              the egress or authoritative side
 # Only the labels left of the registered domain change; the registered domain
-# keeps its case, and the eTLD+1 key is lowercased anyway (normalize_name).
+# keeps its case, and the aggregation key is lowercased anyway (normalize_name).
 SUBDOMAIN_CASES = ("preserve", "lowercase", "uppercase", "0x20")
 DEFAULT_SUBDOMAIN_CASE = "preserve"
 
@@ -388,14 +422,15 @@ def apply_subdomain_case_to_event(event: Dict, case: str) -> None:
 def normalize_tunneling_domains(domains) -> list:
     """Normalise and validate ``traffic.tunnel.tunneling_domains``.
 
-    Every entry must already be a registered domain (eTLD+1), because that is
-    the granularity detectors alarm on and the ground truth is compared at.
+    Every entry must already be a registered domain (eTLD+1, or a reverse zone
+    of at most a /24 or /48, see ``split_name()``), because that is the
+    granularity detectors alarm on and the ground truth is compared at.
 
     Returns:
         list: Normalised domains, deduplicated, in configured order.
 
     Raises:
-        ValueError: If an entry has no valid public suffix or is not an eTLD+1.
+        ValueError: If an entry has no valid public suffix or is not a registered domain.
     """
     result = []
     for entry in domains or []:
@@ -412,7 +447,7 @@ def normalize_tunneling_domains(domains) -> list:
 
 
 def _domain_list_entry(line: str) -> str:
-    """Return the eTLD+1 of one domain-list line, or ``""`` if there is none.
+    """Return the registered domain of one domain-list line, or ``""`` if there is none.
 
     Supported formats: one domain per line, CSV such as Tranco's
     ``rank,domain``, tab- or space-separated columns (hosts-file style), and
@@ -429,7 +464,7 @@ def _domain_list_entry(line: str) -> str:
 
 
 def load_domain_list(path) -> set:
-    """Load a domain list (e.g. Tranco top-1M) as a set of eTLD+1 keys.
+    """Load a domain list (e.g. Tranco top-1M) as a set of registered domains.
 
     Empty lines and ``#`` comments are skipped; entries without a registered
     domain are dropped. See ``_domain_list_entry()`` for the line formats.
@@ -444,7 +479,7 @@ def load_domain_list(path) -> set:
 
 
 def get_registered_domain(event: Dict) -> str:
-    """Return the registered domain (eTLD+1) of the query name, or ``""``."""
+    """Return the registered domain of the query name, or ``""`` (see ``registered_domain()``)."""
     return registered_domain(get_fqdn(event))
 
 def longest_common_substring(s1: str, s2: str) -> int:

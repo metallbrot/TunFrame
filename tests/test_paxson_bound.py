@@ -59,6 +59,12 @@ class Reversibility(unittest.TestCase):
         self.assertEqual(pb.query_name("aB.TuNnel.com.", pb.CASE_LOWER), "ab")
         self.assertEqual(pb.query_name("TuNnel.com", pb.CASE_LOWER), "")
 
+    def test_lowercase_stream_of_a_reverse_zone(self):
+        queries = stream(["DaTa.5.2.0.192.in-addr.arpa", "6.2.0.192.IN-ADDR.ARPA.", "2.0.192.in-addr.arpa"])
+        self.assertEqual(pb.split_names(pb.encode_streams(queries, pb.CASE_LOWER).names), [b"data.5", b"6", b""])
+        self.assertEqual(pb.query_name("DaTa.5.2.0.192.in-addr.arpa", pb.CASE_KEEP), "DaTa.5.2.0.192.in-addr.arpa")
+        self.assertEqual(list(pb.window_case(["2.0.192.In-Addr.arpa"], "0x20", "replay")), ["2.0.192.in-addr.arpa"])
+
 
 class Separator(unittest.TestCase):
     def test_splits_differ(self):

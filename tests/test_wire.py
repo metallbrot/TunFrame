@@ -1,6 +1,8 @@
 """Exact DNS fields from the collector's raw payload (detection/wire.py) and their use."""
 import base64
+import os
 import struct
+import tempfile
 import unittest
 
 import dns.edns
@@ -13,10 +15,11 @@ import dns.rrset
 
 from detection import wire
 from detection.detector_base.feature_extraction import (
-    answer_payload_bytes, channel_bytes, get_registered_domain, get_txt_content, is_dotted_label, normalize_name,
-    query_name_problem, query_payload_bytes, registered_domain, restore_raw_names, subdomain_labels,
+    _EXTRACT, answer_payload_bytes, apply_subdomain_case, channel_bytes, get_registered_domain, get_txt_content,
+    is_dotted_label, load_domain_list, normalize_name, normalize_tunneling_domains, query_name_problem,
+    query_payload_bytes, registered_domain, restore_raw_names, split_name, subdomain_labels,
 )
-from detection.paxson_bound import hop_record, query_from_event
+from detection.paxson_bound import CASE_LOWER, hop_record, query_from_event, query_name, unescape_labels
 from detection.protocol_filter import protocol_violation
 
 
@@ -294,6 +297,108 @@ class RegisteredDomainTest(unittest.TestCase):
         self.assertEqual(normalize_name("A.\xc0BC.COM."), "a.\xc0bc.com")
         self.assertNotEqual(registered_domain("x.\xc0bc.com"), registered_domain("x.\xe0bc.com"))
         self.assertEqual(registered_domain("x.EXAMPLE.CO.UK"), "example.co.uk")
+
+
+class ReverseZoneTest(unittest.TestCase):
+    """Reverse DNS names are aggregated per /24 (in-addr.arpa) and /48 (ip6.arpa), not per PSL label."""
+
+    NIBBLES = "f.e.d.c.b.a.9.8.7.6.5.4.3.2.1.0.f.e.d.c.b.a.9.8.7.6.5.4.3.2.1.0"   # 32 nibbles
+    ZONE48 = "b.a.9.8.7.6.5.4.3.2.1.0.ip6.arpa"
+
+    def check(self, name, domain, subdomain):
+        with self.subTest(name=name):
+            self.assertEqual(registered_domain(name), domain)
+            self.assertEqual(".".join(subdomain_labels(name)), subdomain)
+
+    def test_ipv4(self):
+        for name, domain, subdomain in (
+                ("5.2.0.192.in-addr.arpa", "2.0.192.in-addr.arpa", "5"),
+                ("5.2.0.192.IN-ADDR.ARPA.", "2.0.192.in-addr.arpa", "5"),
+                ("daten.5.2.0.192.in-addr.arpa", "2.0.192.in-addr.arpa", "daten.5"),
+                ("5.0/25.2.0.192.in-addr.arpa", "2.0.192.in-addr.arpa", "5.0/25"),   # RFC 2317
+                ("01.2.0.192.in-addr.arpa", "2.0.192.in-addr.arpa", "01"),
+                ("256.2.0.192.in-addr.arpa", "2.0.192.in-addr.arpa", "256"),
+                ("2.0.192.in-addr.arpa", "2.0.192.in-addr.arpa", ""),
+                ("0.192.in-addr.arpa", "0.192.in-addr.arpa", ""),
+                ("daten.192.in-addr.arpa", "192.in-addr.arpa", "daten"),
+                ("5.02.0.192.in-addr.arpa", "0.192.in-addr.arpa", "5.02"),
+                ("5.256.192.in-addr.arpa", "192.in-addr.arpa", "5.256"),
+                ("1.255.249.199.in-addr.arpa", "255.249.199.in-addr.arpa", "1"),
+                ("a..192.in-addr.arpa", "192.in-addr.arpa", "a."),
+                ("x.in-addr.arpa", "x.in-addr.arpa", ""),
+                ("1.x.in-addr.arpa", "x.in-addr.arpa", "1"),
+                ("\xb2.in-addr.arpa", "\xb2.in-addr.arpa", ""),   # superscript two: no ASCII digit
+                ("5.\xb2.0.192.in-addr.arpa", "0.192.in-addr.arpa", "5.\xb2"),
+                ("in-addr.arpa", "", "")):
+            self.check(name, domain, subdomain)
+
+    def test_ipv6(self):
+        self.check(f"{self.NIBBLES}.ip6.arpa", self.ZONE48, self.NIBBLES[:39])
+        self.check(f"{self.NIBBLES.upper()}.IP6.ARPA.", self.ZONE48, self.NIBBLES[:39].upper())
+        self.check(self.ZONE48, self.ZONE48, "")
+        self.check("7.6.ab.4.3.2.1.0.ip6.arpa", "4.3.2.1.0.ip6.arpa", "7.6.ab")
+        self.check("g.1.ip6.arpa", "1.ip6.arpa", "g")
+        self.check("ip6.arpa", "", "")
+
+    def test_split_keeps_the_case_and_the_fields_join_to_the_name(self):
+        ext = split_name("DaTa.B.A.Ip6.ArPa")
+        self.assertEqual((ext.subdomain, ext.domain, ext.suffix), ("DaTa", "B.A", "Ip6.ArPa"))
+        self.assertEqual((ext.is_private, ext.registry_suffix), (False, "Ip6.ArPa"))
+        self.assertEqual(ext.fqdn, "DaTa.B.A.Ip6.ArPa")
+
+    def test_other_names_keep_the_psl_result(self):
+        for name in ("a.b.tunnel.com", "5.2.0.192.example.com", "5.2.0.192.in-addr.arpa.example.com", "1.2.home.arpa",
+                     "4.3.2.1.e164.arpa", "5.2.0.192.arpa", "in-addr.arpa.com", "192.0.2.5", "x.in-addr.arpa",
+                     "com", "localhost", "", "a..b.co.uk", ".com"):
+            with self.subTest(name=name):
+                self.assertEqual(split_name(name), _EXTRACT._extract_netloc(name, None))
+
+    def test_case_rewrite_leaves_the_zone_alone(self):
+        name = f"DaTa.{self.NIBBLES}.Ip6.Arpa."
+        zone = ".b.a.9.8.7.6.5.4.3.2.1.0.Ip6.Arpa."
+        self.assertEqual(apply_subdomain_case(name, "uppercase"), f"DATA.{self.NIBBLES[:39].upper()}{zone}")
+        self.assertEqual(apply_subdomain_case(name, "lowercase"), f"data.{self.NIBBLES[:39]}{zone}")
+        mixed = apply_subdomain_case(name, "0x20")
+        self.assertTrue(mixed.endswith(zone))
+        self.assertEqual(mixed.lower(), name.lower())
+        self.assertEqual(apply_subdomain_case("2.0.192.In-Addr.arpa", "uppercase"), "2.0.192.In-Addr.arpa")
+
+    def test_name_payload(self):
+        for labels, payload in (([b"daten", b"5", b"2", b"0", b"192", b"in-addr", b"arpa"], 6),
+                                ([b"2", b"0", b"192", b"IN-ADDR", b"arpa"], 0),
+                                ([b"in-addr", b"arpa"], 0)):
+            with self.subTest(labels=labels):
+                e = restore_raw_names(event(raw_query(labels)))
+                self.assertEqual(e["tunframe"]["name_payload"], payload)
+                self.assertEqual(channel_bytes(e, "up")["name"], payload)
+
+    def test_dotted_label(self):
+        # (wire labels, payload, labels in the lowercase name stream)
+        for labels, payload, stream in (
+                ([b"X.5", b"2", b"0", b"192", b"in-addr", b"arpa"], 3, ["x.5"]),
+                # The dotted label straddles the zone: "5." is payload and the stream keeps every label.
+                ([b"5.2", b"0", b"192", b"in-addr", b"arpa"], 2, ["5.2", "0", "192", "in-addr", "arpa"]),
+                # The dotted label starts the zone: no payload, nothing left of it.
+                ([b"2.0", b"192", b"in-addr", b"arpa"], 0, [])):
+            with self.subTest(labels=labels):
+                e = restore_raw_names(event(raw_query(labels)))
+                self.assertTrue(is_dotted_label(e))
+                self.assertEqual(get_registered_domain(e), "2.0.192.in-addr.arpa")
+                self.assertEqual(query_payload_bytes(e), payload)
+                q = query_from_event(e)
+                self.assertEqual(unescape_labels(query_name(q.qname, CASE_LOWER, q.labels)), stream)
+                self.assertGreaterEqual(sum(map(len, stream)), payload)
+
+    def test_tunnel_domains_and_domain_lists(self):
+        self.assertEqual(normalize_tunneling_domains(["2.0.192.IN-ADDR.ARPA.", self.ZONE48]),
+                         ["2.0.192.in-addr.arpa", self.ZONE48])
+        with self.assertRaisesRegex(ValueError, "Use '2.0.192.in-addr.arpa'"):
+            normalize_tunneling_domains(["5.2.0.192.in-addr.arpa"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "list.csv")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("1,5.2.0.192.in-addr.arpa\n2,www.example.com\n")
+            self.assertEqual(load_domain_list(path), {"2.0.192.in-addr.arpa", "example.com"})
 
 
 if __name__ == "__main__":

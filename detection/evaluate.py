@@ -36,7 +36,7 @@ def load_global_allowlist(allowlist_path: str, base_dir=None) -> set:
             resolved against it instead of the working directory.
 
     Returns:
-        set: Registered domains (eTLD+1), see ``load_domain_list()``.
+        set: Registered domains, see ``load_domain_list()``.
 
     Raises:
         FileNotFoundError: If the configured file does not exist.
@@ -84,7 +84,7 @@ class DroppedNames:
 
     * ``protocol_violation`` / ``domain_blocked``: dropped by the protocol
       filter (``detection/protocol_filter.py``) before anything else.
-    * Names with an empty label, or without a registered domain (eTLD+1), are
+    * Names with an empty label, or without a registered domain, are
       dropped for every detector, the ground-truth counts and the Paxson bound.
     * ``rules.predetector.mode: predetector``: lines with a feature from
       ``alarm_on`` are dropped in peacetime; in wartime they raise an alarm on

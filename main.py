@@ -857,8 +857,8 @@ def get_tunnel_replays(cfg: dict) -> list:
 
     Raises:
         ValueError: Both forms set, an entry without pcap or tunneling domains,
-            an unknown key, a domain that is not an eTLD+1, or two replays with
-            the same window name.
+            an unknown key, a domain that is not a registered domain, or
+            two replays with the same window name.
     """
     if not cfg_safe_get(cfg, ["traffic", "tunnel", "replay"], False):
         return []
@@ -1587,8 +1587,11 @@ def validate_dnsexfil_domains(configs: list) -> list:
         list: Every domain used by a configuration, normalised, in first-use order.
 
     Raises:
-        ValueError: If a config has no domains or a domain is not a registered
-            domain (eTLD+1).
+        ValueError: If a config has no domains, a domain is not a registered
+            domain (eTLD+1), or a domain is under ``.arpa``: the server finds
+            the domain of a query with the Public Suffix List alone, so it
+            would ignore every query for a reverse zone such as
+            ``2.0.192.in-addr.arpa``.
     """
     routed, problems = [], []
     for config in configs:
@@ -1600,6 +1603,10 @@ def validate_dnsexfil_domains(configs: list) -> list:
             continue
         if not domains:
             problems.append(f"{name}: no domains configured")
+        arpa = [d for d in domains if d.endswith(".arpa")]
+        if arpa:
+            problems.append(f"{name}: {', '.join(arpa)}: the DNSExfiltrator server does not support domains "
+                            f"under .arpa (reverse DNS); use a forward domain such as tunnel.com")
         routed.extend(d for d in domains if d not in routed)
     if problems:
         raise ValueError("Invalid DNSExfiltrator domains:\n  " + "\n  ".join(problems))
@@ -1820,7 +1827,7 @@ def run_setup(cfg: dict):
     # The tunneling domains of a replay only declare the tunnel domains of its
     # pcap (the ground truth of its window); they are read only when
     # traffic.tunnel.replay is set.
-    # Fail fast (before DNS configs are generated) unless every entry is an eTLD+1.
+    # Fail fast (before DNS configs are generated) unless every entry is a registered domain.
     replays = get_tunnel_replays(cfg)
     replay_active = bool(replays)
     # Values that reach tcpreplay through a shell or the metrics: validate them before anything starts.
