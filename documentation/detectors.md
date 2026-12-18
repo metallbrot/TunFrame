@@ -2,22 +2,62 @@
 
 ## Writing a detector
 
-1. Create a directory under `detection/detectors/` named after the method, with a `detector.py` in it. (The contents of `detection/detectors/` are not versioned.)
-2. In `detector.py`, subclass `Detector` from [`detection/detector_base/detector_base.py`](../detection/detector_base/detector_base.py) and implement `detect(logline)`. Add the registered domain (eTLD+1) to `self.alarms` when it should raise an alarm.
-3. Optionally override `on_phase_reset()` to clear internal state (windows, trackers, sketches) when the detector is reset between windows (see [Lifecycle](#lifecycle)).
+1. Create a directory under `detection/detectors/`, named after the method, with a `detector.py` in it. The name must be a valid Python package name (letters, digits, `_`; no `-` or spaces). Only `MarkAll` in `detection/detectors/` is versioned; your own detectors are ignored by git.
+2. In `detector.py`, subclass `Detector` from [`detection/detector_base/detector_base.py`](../detection/detector_base/detector_base.py) and implement `detect(logline)`. Add the registered domain (eTLD+1, `get_registered_domain(logline)`) to `self.alarms` when it should raise an alarm.
+3. Set up all internal state (windows, trackers, sketches, models) in `__init__`, after `super().__init__()`. `__init__` must work without arguments.
+4. Add the directory name to `detectors.active` in `config.yaml`, and install packages the detector needs into the same virtual environment.
 
 ```python
 from detection.detector_base.detector_base import Detector
-from detection.detector_base.feature_extraction import get_registered_domain, extract_subdomain_string, shannon_entropy
+from detection.detector_base.feature_extraction import get_registered_domain, extract_subdomain_string
 
 
-class HighEntropy(Detector):
+class ManyNames(Detector):
+    """Alarms on a registered domain with more than 300 different subdomains."""
+
+    def __init__(self):
+        super().__init__()
+        self.names = {}  # registered domain -> subdomains seen in this window
+
     def detect(self, logline: dict):
-        if shannon_entropy(extract_subdomain_string(logline)) > 4.0:
-            self.alarms.add(get_registered_domain(logline))
+        domain = get_registered_domain(logline)
+        names = self.names.setdefault(domain, set())
+        names.add(extract_subdomain_string(logline))
+        if len(names) > 300:
+            self.alarms.add(domain)
 ```
 
-Only concrete `Detector` subclasses defined in `detector.py` itself are loaded; imported helper classes are ignored. `detectors.active` selects detectors by directory name. A listed detector that is missing or fails to load aborts the run; without the list, every detector is loaded and failing ones are skipped with their traceback.
+A detector that judges every line on its own needs no `__init__`; see [`MarkAll`](../detection/detectors/MarkAll/detector.py).
+
+Only concrete `Detector` subclasses defined in `detector.py` itself are loaded; imported helper classes are ignored. Results are listed under the class name, `detectors.active` selects by directory name. A listed detector that is missing or fails to load aborts the run; without the list, every detector is loaded and failing ones are skipped with their traceback.
+
+### Rules for state
+
+Before every window TunFrame resets each detector by running its `__init__` again on an emptied instance (`Detector.reset()`, see [Lifecycle](#lifecycle)). There is no reset method to implement, but:
+
+- **Keep state on the instance.** Mutable module or class variables (`SEEN = {}`, `class X: cache = []`) are not reset and would carry one window's traffic into the next.
+- **Nothing learned in peacetime survives except the allowlist.** A detector that needs a benign baseline must load it in `__init__`, e.g. from a model trained beforehand.
+- **`__init__` runs once per window**, so a model is loaded again each time. This happens before the window starts and takes none of its time.
+- **Do not override `reset()` or `clear_window()`**, and do not change `self.allowlist`.
+- **Use the time of the log line** (`extract_timestamp()`, whole Unix seconds, or `extract_timestamp_date()`) for time windows, not the wall clock: the evaluation can run seconds behind the traffic.
+- **Keep the instance copyable** with `copy.deepcopy` (no locks, threads or open files on it): the benign-only window runs copies with smaller allowlists. A detector that cannot be copied still runs, but has no FPR for those allowlists.
+
+### Trying a detector without Docker
+
+`main.py` always starts a real run. To check that a detector loads, alarms and resets, feed it synthetic lines from the repository root (needs `requirements-dev.txt`):
+
+```python
+from detection.evaluate import load_detectors
+from tests.helpers import evt
+
+detector = load_detectors("detection/detectors", ["ManyNames"])[0]
+for i in range(301):
+    detector.process_line(evt(f"n{i}.example.com"), istunnel=True)
+print(detector.alarms)   # {'example.com'}
+
+detector.reset()         # what TunFrame does before every window
+print(detector.alarms, detector.names)   # set() {}
+```
 
 ### Log lines
 
@@ -71,12 +111,10 @@ For every line that is evaluated normally, per detector:
 | --- | --- |
 | Run start | Fresh instance; empty allowlist |
 | Peacetime | Sees all lines as benign |
-| End of peacetime | Its alarms become its allowlist, together with the global allowlist. Alarms and counters are cleared; internal state is kept |
-| Benign-only window | Before it: reset (allowlist kept, `on_phase_reset()` called) if a DNSExfiltrator configuration follows directly, otherwise unchanged. After it: alarms and counters cleared, state kept |
-| Tunnel replay window | Continues from the previous phase |
-| Each DNSExfiltrator configuration | Reset before it: alarms, counters and timing cleared, allowlist kept, `on_phase_reset()` called |
+| End of peacetime | Its alarms become its allowlist, together with the global allowlist. Nothing else is kept |
+| Before every window (benign-only, each tunnel replay, each DNSExfiltrator configuration) | Reset: `__init__` runs again, as for a new instance (models are reloaded). Only the allowlist is kept |
 
-Alarms are therefore always per window: a domain flagged in one window is inspected again in the next.
+Alarms and internal state are therefore always per window: a domain flagged in one window is inspected again in the next, and traffic of peacetime or an earlier window never counts towards a threshold.
 
 ## Metrics
 

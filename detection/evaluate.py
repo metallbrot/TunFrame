@@ -148,12 +148,16 @@ class DroppedNames:
 
 
 def generate_allowlists(detectors: list, global_allowlist: set) -> None:
-    """Generate and assign allowlists to detectors after peacetime."""
+    """Generate and assign allowlists to detectors after peacetime.
+
+    Only the allowlist outlives peacetime: ``main.py`` resets every detector
+    before each window.
+    """
     for detector in detectors:
         detector_name = type(detector).__name__
         # Get allowlist from detector's alarms (from peacetime)
         local_allowlist = detector.alarms
-        detector.reset(clear_allowlist=True, reset_state=False)
+        detector.clear_window()
         detector.allowlist = local_allowlist.union(global_allowlist)
         logger.info(f"[+] {detector_name} allowlist size: {len(detector.allowlist)}")
 
@@ -169,8 +173,8 @@ def allowlist_shadows(detectors: list, global_allowlist: set) -> tuple:
 
     Allowlisted domains never reach ``detect()``, so what a detector would
     have flagged without its allowlist is only known from a copy that runs
-    without it. Each copy starts from the detector's current state (after
-    peacetime) and differs only in its allowlist. A variant whose allowlist
+    without it. Each copy starts from the detector's current state (freshly
+    reset for the window) and differs only in its allowlist. A variant whose allowlist
     equals the detector's own (no peacetime alarms, or an empty global
     allowlist) gets no copy.
 

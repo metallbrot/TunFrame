@@ -40,6 +40,27 @@ def test_run_peacetime_sets_peacetime_done():
     assert ev.peacetime_done.is_set()
 
 
+def test_only_the_allowlist_outlives_peacetime():
+    class SecondName(Detector):
+        def __init__(self):
+            super().__init__()
+            self.seen = set()
+
+        def detect(self, logline):
+            domain = main.get_registered_domain(logline)
+            if domain in self.seen:
+                self.alarms.add(domain)
+            self.seen.add(domain)
+
+    det = [SecondName()]
+    ev.run_peacetime(det, gen([evt('a.twice.net'), evt('b.twice.net'), evt('a.once.net')]), {'tunnel.com'})
+    ev.generate_allowlists(det, {'global.org'})
+    det[0].reset()  # what main.py does before every window
+    r = wartime(det, gen([evt('c.twice.net'), evt('b.once.net')]))[0][0]
+    assert det[0].allowlist == {'twice.net', 'global.org'}
+    assert r['fp'] == 0  # once.net was seen in peacetime, but that does not count here
+
+
 def test_wartime_domain_universe_excludes_peacetime_domains():
     det = [Never()]
     ev.run_peacetime(det, gen([evt('peace%d.net' % i) for i in range(20)]), {'tunnel.com'})

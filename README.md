@@ -37,7 +37,7 @@ Then:
 
 1. Put your pcaps (benign traffic, optionally a tunnel recording) into `pcaps/`.
 2. For DNSExfiltrator runs, put the files to exfiltrate into `docker/dnsexfiltrator-client/data/` (e.g. `synthetic_cc_data_100.csv`).
-3. Add your detectors under `detection/detectors/<name>/detector.py` (see [Detectors and metrics](documentation/detectors.md)).
+3. Add your detectors under `detection/detectors/<name>/detector.py` (see [Adding a detector](#adding-a-detector)).
 4. Optionally provide a global allowlist, e.g. the Tranco list in `allowlists/`.
 5. Edit `config.yaml` (see [Configuration](documentation/configuration.md)).
 
@@ -58,6 +58,42 @@ Tests (no Docker needed):
 pip install -r requirements-dev.txt
 python3 -m pytest tests
 ```
+
+## Adding a detector
+
+Create `detection/detectors/ManyNames/detector.py` with a subclass of `Detector`:
+
+```python
+from detection.detector_base.detector_base import Detector
+from detection.detector_base.feature_extraction import get_registered_domain, extract_subdomain_string
+
+
+class ManyNames(Detector):
+    """Alarms on a registered domain with more than 300 different subdomains."""
+
+    def __init__(self):
+        super().__init__()
+        self.names = {}  # all state lives on the instance
+
+    def detect(self, logline: dict):
+        domain = get_registered_domain(logline)
+        names = self.names.setdefault(domain, set())
+        names.add(extract_subdomain_string(logline))
+        if len(names) > 300:
+            self.alarms.add(domain)
+```
+
+Then add the directory name to `detectors.active` in `config.yaml`:
+
+```yaml
+detectors:
+  active: ["ManyNames"]
+```
+
+- `detect()` is called for every DNS query and response. Raise an alarm by adding the registered domain to `self.alarms`; TunFrame does the allowlisting, timing and metrics.
+- **Every window starts with a newly initialised detector:** TunFrame runs `__init__` again, so nothing learned in peacetime or an earlier window carries over, except the allowlist.
+
+[Writing a detector](documentation/detectors.md#writing-a-detector) has the full rules, the available fields and helpers, and how to try a detector without Docker.
 
 ## Documentation
 

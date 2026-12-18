@@ -28,46 +28,42 @@ class Detector(ABC):
     Subclasses implement ``detect()`` and add registered domains to
     ``self.alarms``. ``process_line()`` calls ``detect()`` only for domains that
     are neither allowlisted nor already flagged in the current phase.
-    Subclasses may override ``on_phase_reset()`` to clear internal state when
-    the detector is reset between windows.
+
+    ``reset()`` runs a detector's ``__init__`` again before every window, so
+    all internal state (windows, trackers, sketches) must live on the instance
+    and be set up there. Mutable module or class variables are not reset.
     """
+
+    def __new__(cls, *args, **kwargs):
+        # Remembered for reset(), which calls __init__ again with the same arguments.
+        self = super().__new__(cls)
+        self._init_args = (args, kwargs)
+        return self
 
     def __init__(self):
         self.allowlist = set()
-        self.reset(clear_allowlist=True, reset_state=False)
+        self.clear_window()
 
     @abstractmethod
     def detect(self, logline: dict):
         pass
 
-    def on_phase_reset(self):
-        """Hook for detector-specific state, called by ``reset()``.
+    def reset(self) -> None:
+        """Make the detector equal to a newly created one, except for its allowlist.
 
-        Override in a detector to clear internal state (windows, trackers,
-        sketches) that must not carry over into the next window. The default
-        does nothing.
+        ``main.py`` calls this before every window, so no window depends on
+        the traffic of peacetime or of an earlier window. Everything on the
+        instance is dropped and ``__init__`` runs again (models are reloaded).
         """
+        allowlist, init_args = self.allowlist, self._init_args
+        self.__dict__.clear()
+        self._init_args = init_args
+        args, kwargs = init_args
+        self.__init__(*args, **kwargs)
+        self.allowlist = allowlist
 
-    def reset(self, clear_allowlist: bool = False, reset_state: bool = True):
-        """Reset alarms, counters, runtime and leakage.
-
-        This is the single reset API of the base class.
-
-        * Before every DNSExfiltrator configuration, and before a benign-only
-          window that a DNSExfiltrator configuration follows directly,
-          ``main.py`` calls ``reset()``: the allowlist is kept and
-          ``on_phase_reset()`` clears detector state.
-        * After the benign-only window ``main.py`` calls
-          ``reset(reset_state=False)``: alarms and counters are cleared,
-          detector state continues.
-        * After peacetime ``generate_allowlists()`` calls
-          ``reset(clear_allowlist=True, reset_state=False)`` and then assigns
-          the new allowlist; state learned in peacetime is kept.
-
-        Args:
-            clear_allowlist: Also clear the allowlist.
-            reset_state: Call ``on_phase_reset()`` for detector-specific state.
-        """
+    def clear_window(self) -> None:
+        """Clear alarms, counters, runtime and leakage; keep allowlist and internal state."""
         self.start_time = None
         self.first_alarm_time = None
         self.total_process_time = 0.0
@@ -88,10 +84,6 @@ class Detector(ABC):
         self.alarms = set()
         # Domains flagged by the predetector (rules.predetector.mode: predetector), not by detect().
         self.rule_alarms = set()
-        if clear_allowlist:
-            self.allowlist = set()
-        if reset_state:
-            self.on_phase_reset()
 
     def process_line(self, logline: dict, istunnel: bool):
         if self.start_time is None:

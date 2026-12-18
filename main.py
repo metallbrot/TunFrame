@@ -2265,7 +2265,7 @@ def run_wartime_phase(
     total_windows = index_offset + len(replays) + dnsexfil_window_count + int(fallback_window)
 
     def run_single_window(name: str, duration: float, window_file: Path, benign: bool,
-                          log_offset: int, index: int, ground_truth: set, replay: dict = None):
+                          index: int, ground_truth: set, replay: dict = None):
         """Run and save one window outside the DNSExfiltrator loop.
 
         Used for the benign-only window (``benign``: no tunnel traffic, every
@@ -2274,6 +2274,9 @@ def run_wartime_phase(
         window) and the fallback wartime window. All see the same benign
         segment. ``ground_truth`` holds the window's tunneling domains.
         """
+        # Every window starts from newly initialised detectors; only the allowlists are kept.
+        for detector in active_detectors:
+            detector.reset()
         tunnel_pcap = replay is not None
         pcap = replay["pcap"] if tunnel_pcap else tunneling_pcap
         pps = replay["pps"] if tunnel_pcap else tunneling_pps
@@ -2291,7 +2294,7 @@ def run_wartime_phase(
         set_phase("wartime", "benign only" if benign else "tunnel replay" if tunnel_pcap else "")
 
         # Fresh generator, starting where this window began in the log
-        window_log_generator = readjson(str(LOGFILE), start_offset=log_offset)
+        window_log_generator = readjson(str(LOGFILE), start_offset=log_end_offset(LOGFILE))
 
         RUN_CONTROL.open_window()
         war_timer = PhaseTimer(wartime_stop_event, duration).start()
@@ -2394,18 +2397,8 @@ def run_wartime_phase(
         if RUN_CONTROL.stop_requested.is_set():
             save_status_result(cfg, BENIGN_WINDOW, "skipped", USER_END_REASONS["user_stop"])
         else:
-            # Behave like the first tunnel window that follows: the replay window
-            # continues from peacetime, a DNSExfiltrator configuration starts
-            # from a reset detector (allowlists kept).
-            if not replay_window and dnsexfil_window_count:
-                for detector in active_detectors:
-                    detector.reset()
             run_single_window(BENIGN_WINDOW, benign_seconds, get_report(cfg).config_file(BENIGN_WINDOW),
-                              True, log_end_offset(LOGFILE), 1, tunneling_domains_set)
-            # Alarms and counters of the benign-only window must not carry over
-            # into the tunnel window; detector state continues like live traffic.
-            for detector in active_detectors:
-                detector.reset(reset_state=False)
+                              True, 1, tunneling_domains_set)
         if not tunnel_windows:
             return alldomains, all_results
         banner("WARTIME PHASE")
@@ -2414,19 +2407,12 @@ def run_wartime_phase(
     # window and before the DNSExfiltrator configurations. Each window reads the
     # log from its own start offset (the log is never truncated while the
     # collector writes to it).
-    for replay_idx, replay in enumerate(replays):
+    for replay in replays:
         if RUN_CONTROL.stop_requested.is_set():
             save_status_result(cfg, replay["name"], "skipped", USER_END_REASONS["user_stop"])
         else:
-            # The first replay continues from peacetime (and the benign-only
-            # window); every further one starts from a reset detector, as the
-            # DNSExfiltrator configurations do, so one tunnel's traffic cannot
-            # influence the next (allowlists are kept).
-            if replay_idx:
-                for detector in active_detectors:
-                    detector.reset()
             run_single_window(replay["name"], replay_duration, get_report(cfg).config_file(replay["name"]),
-                              False, log_end_offset(LOGFILE), index_offset + 1,
+                              False, index_offset + 1,
                               {normalize_name(d) for d in replay["tunneling_domains"]}, replay=replay)
         index_offset += 1
 
@@ -2647,6 +2633,12 @@ def run_wartime_phase(
                 logger.warning("[!] dnsexfiltrator-client container does not exist, skipping pkill")
             
             time.sleep(1)
+
+            # Every configuration starts from newly initialised detectors; only the
+            # allowlists are kept. Done before the window so that loading models
+            # takes none of its time.
+            for detector in active_detectors:
+                detector.reset()
 
             # Every configuration must reach its own server: drop answers the
             # resolver chain cached for the previous configuration's queries.
@@ -2901,12 +2893,6 @@ def run_wartime_phase(
             # Until finished: also end the window if the client gives up without the transfer completing.
             client_watcher = client_end_watcher().start() if dnsexfil_duration is None else None
             
-            # Start every configuration from a clean detector state: alarms,
-            # counters, runtime and leakage of earlier configs must not carry
-            # over (the allowlist from peacetime is kept).
-            for detector in active_detectors:
-                detector.reset()
-
             logger.info(f"[+] Wartime started for config {config_name}: "
                         + ("running until the file has arrived..." if dnsexfil_duration is None
                            else f"Running for {format_duration(dnsexfil_duration)}..."))
@@ -3041,7 +3027,7 @@ def run_wartime_phase(
     elif fallback_window:
         # No benign-only window, replay or DNSExfiltrator: one wartime window for
         # tunnel traffic from a tool started by hand (no ground truth).
-        run_single_window("wartime", wartime_duration, results_file, False, log_end_offset(LOGFILE),
+        run_single_window("wartime", wartime_duration, results_file, False,
                           index_offset + 1, tunneling_domains_set)
 
     return alldomains, all_results

@@ -15,7 +15,7 @@ All settings are in `config.yaml` in the project root (not versioned); [`example
 
 | Key | Type | Description | Default |
 | --- | --- | --- | --- |
-| `detectors.active` | list of strings | Directory names under `detection/detectors/` to load. A listed detector that is missing or fails to load aborts the run | all detectors (failing ones are skipped) |
+| `detectors.active` | list of strings | Directory names under `detection/detectors/` to load (see [Writing a detector](detectors.md#writing-a-detector)). A listed detector that is missing or fails to load aborts the run | all detectors (failing ones are skipped) |
 
 ## Timing
 

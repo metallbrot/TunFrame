@@ -24,7 +24,7 @@ TunFrame/
 │   │   ├── feature_extraction.py  # Helpers for DNS-collector events, eTLD+1 handling
 │   │   ├── metrics.py             # TPR / FPR helpers
 │   │   └── readfile.py            # Follows the DNS-collector JSON log
-│   └── detectors/                 # One directory per detection method (not versioned)
+│   └── detectors/                 # One directory per detection method (only MarkAll is versioned)
 ├── docker/
 │   ├── docker-compose.yml         # Resolver, simulated root/TLD, collector, replayer, DNSExfiltrator
 │   ├── dnsexfiltrator-client/     # Client source and image; data/ holds the files to exfiltrate
@@ -98,6 +98,10 @@ The BIND and DNS-collector images in `docker/docker-compose.yml` are pinned by d
 `pyppmd` and `dnspython` are pinned for the [Paxson bound](detectors.md#paxson-bound): the PPMd implementation determines the compressed sizes, and `dnspython` maps query type names to their numbers. Their versions are stored in every window file (`metadata.paxson_bound.versions`).
 
 Optional on the host: `editcap` (Wireshark) to cut the peacetime part off the benign pcap, see [Run lifecycle](run-lifecycle.md#2-peacetime-optional).
+
+## Adding a detector
+
+See [Writing a detector](detectors.md#writing-a-detector).
 
 ## Adding a tunneling tool
 

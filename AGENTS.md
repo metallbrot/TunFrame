@@ -28,7 +28,7 @@ python3 scripts/validate_paxson_bound.py results/<run>   # offline check: bound 
 
 **Data path:** the DNS-collector container writes every query/response the resolver sees (plus packets tcpreplay sends on dummy interface `replay0`) as JSON lines to `docker/dns-collector/logs/dnslogs.json`. Each line also carries the whole DNS message (`extracted.dns_payload`, collector option `extract.add-payload`), parsed by `detection/wire.py` because the collector's JSON is lossy (rdata `"-"` for NULL/unknown types, qtype `"UNKNOWN"`, unescaped labels, EDNS option data). `detection/detector_base/readfile.py` follows that file from the byte offset where each phase started (the log is cleared only at setup, never truncated mid-run). `detection/evaluate.py` loads detectors, runs the peacetime/wartime loops over the log, applies the protocol filter, allowlists and the predetector, and calls each detector's `detect()`.
 
-**Detectors** live in `detection/detectors/<Name>/detector.py` (contents unversioned except `MarkAll`), subclass `Detector` from `detection/detector_base/detector_base.py`, and add the registered domain (eTLD+1) to `self.alarms`. `Detector.evaluate()` computes domain-level TP/FP/FN/TN per window plus leakage fields. Peacetime alarms become each detector's allowlist; detectors are reset (allowlist kept, `on_phase_reset()` called) before each DNSExfiltrator configuration and each further replay window.
+**Detectors** live in `detection/detectors/<Name>/detector.py` (contents unversioned except `MarkAll`), subclass `Detector` from `detection/detector_base/detector_base.py`, and add the registered domain (eTLD+1) to `self.alarms`. `Detector.evaluate()` computes domain-level TP/FP/FN/TN per window plus leakage fields. Peacetime alarms become each detector's allowlist; before every window `Detector.reset()` runs each detector's `__init__` again (only the allowlist is kept), so all detector state must live on the instance.
 
 **Key invariants:**
 
@@ -47,6 +47,6 @@ python3 scripts/validate_paxson_bound.py results/<run>   # offline check: bound 
 ## Conventions
 
 - Adding or renaming a `config.yaml` key: update `KNOWN_CONFIG_KEYS` / `RENAMED_CONFIG_KEYS` / `IGNORED_CONFIG_KEYS` in `main.py`, `example_config.yaml`, `documentation/configuration.md`, and `tests/test_config.py`.
-- `tests/test_wartime_wiring.py` asserts on `main.py` source text (e.g. loop headers like `for replay_idx, replay in enumerate(replays)`, call order of Docker steps). Renaming or reordering those lines breaks it; prefer behaviour tests where Docker is not needed.
+- `tests/test_wartime_wiring.py` asserts on `main.py` source text (e.g. loop headers like `for replay in replays`, call order of Docker steps). Renaming or reordering those lines breaks it; prefer behaviour tests where Docker is not needed.
 - Behaviour changes ship with the matching `documentation/*.md` update in the same commit.
 - Commits use Conventional Commits with a scope: `feat(metrics): …`, `fix(main): …`, `docs: …`, `test: …`.

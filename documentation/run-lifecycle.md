@@ -22,7 +22,7 @@ Every phase between setup and evaluation is optional. Each window after peacetim
 
 ## 2. Peacetime (optional)
 
-If `timing.peacetime_duration` > 0, the benign replay starts from the first packet of its pcap and every log line is fed to the detectors as benign. At the end of peacetime every domain a detector has alarmed on becomes part of that detector's allowlist, together with the global allowlist (`allowlist.global_allowlist_path`). Detector state learned in peacetime is kept; alarms and counters are cleared. Like a window ended by its timer, peacetime first catches up with the log as it was when its time was up, so every line logged during peacetime goes into the allowlists; *Stop run* ends it at once.
+If `timing.peacetime_duration` > 0, the benign replay starts from the first packet of its pcap and every log line is fed to the detectors as benign. At the end of peacetime every domain a detector has alarmed on becomes part of that detector's allowlist, together with the global allowlist (`allowlist.global_allowlist_path`). Only the allowlists are kept: every later window starts with newly initialised detectors. Like a window ended by its timer, peacetime first catches up with the log as it was when its time was up, so every line logged during peacetime goes into the allowlists; *Stop run* ends it at once.
 
 When peacetime ends, the benign replay is stopped and TunFrame counts how many packets it sent. It then cuts these packets off the front of the pcap with `editcap` (Wireshark, on the host), so every later window replays the part of the capture that follows the peacetime slice, each from its beginning. Without `editcap` later windows replay from packet 0 (a warning is logged).
 
@@ -30,10 +30,10 @@ When peacetime ends, the benign replay is stopped and TunFrame counts how many p
 
 If `timing.benign_only_duration` > 0, a window named `benign_only` runs next. It behaves like a tunnel window, but without tunnel traffic: only the benign replay runs; the tunnel replay and the DNSExfiltrator client start only after it. Because there is no tunnel traffic, **every alarm is a false positive**: the window measures each detector's false positive rate under normal conditions, without adversarial load. Only FP, TN and FPR are meaningful for it.
 
-- Detectors are prepared exactly as for the first tunnel window that follows: before the first tunnel replay window they continue from peacetime; before a DNSExfiltrator configuration they are reset (allowlists kept).
+- Detectors are reset before it, as before every tunnel window: newly initialised, allowlists kept.
 - It replays the same benign segment as every tunnel window, so its FPR is directly comparable with the FPR under tunnel load.
 - Copies of every detector with the global allowlist only and without any allowlist run alongside, so the window also reports the FPR each detector would have without its peacetime allowlist and without any allowlist (see [Detectors and metrics](detectors.md#benign-only-window)).
-- After it, alarms and counters are cleared so nothing carries over into the tunnel windows; detector state continues like live traffic.
+- Nothing carries over from it into the tunnel windows, because the detectors are reset again before each of them.
 - It is kept out of every tunnel aggregate (rankings, means, charts) and compared with the FPR under tunnel load instead, see [Dashboard and report](dashboard.md).
 - Queries to a tunneling domain in this window (e.g. from a tool started by hand) are evaluated as tunnel traffic, and the dashboard warns about them.
 
@@ -47,11 +47,11 @@ The benign replay runs in every tunnel window too, each time from the beginning 
 
 If `traffic.tunnel.replay` is set, every tunnel pcap gets its own window, one after the other in the configured order: `tunnel_replay` for the single `traffic.tunnel.pcap`, or one window per entry of `traffic.tunnel.pcaps` (see [Configuration](configuration.md#tunnel-traffic)). Each window replays its pcap from the first packet; the replay starts and stops with the window, so replays never overlap each other or a DNSExfiltrator window. The pcap's `tunneling_domains` are the window's ground truth, and its `expansion_factor` estimates its net volume.
 
-The first replay window continues from the previous phase (alarms and counters cleared after peacetime or the benign-only window). Before every further replay window the detectors are reset as before a DNSExfiltrator configuration (allowlists kept, `on_phase_reset()` called), so one tunnel's traffic cannot influence the next.
+Before every replay window the detectors are reset (newly initialised, allowlists kept), so neither peacetime nor another tunnel's traffic can influence its result.
 
 ### DNSExfiltrator configurations
 
-If `dnsexfiltrator.enabled` is set, one window runs per configuration (baseline, each sweep value, each profile), in that order. Before each configuration the detectors are reset (allowlists kept, `on_phase_reset()` called), the cached answers for its domains are flushed, and the DNSExfiltrator server and client are started for it (see [DNSExfiltrator](dnsexfiltrator.md#how-tunframe-runs-it)). The configuration's `domains` are the ground truth of its window.
+If `dnsexfiltrator.enabled` is set, one window runs per configuration (baseline, each sweep value, each profile), in that order. Before each configuration the detectors are reset (newly initialised, allowlists kept), the cached answers for its domains are flushed, and the DNSExfiltrator server and client are started for it (see [DNSExfiltrator](dnsexfiltrator.md#how-tunframe-runs-it)). The configuration's `domains` are the ground truth of its window.
 
 ### Without a tunnel source
 
