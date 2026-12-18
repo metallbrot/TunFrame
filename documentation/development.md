@@ -11,25 +11,27 @@ TunFrame/
 │   ├── dns_config_generator.py    # BIND configs and rndc keys from the templates
 │   └── templates/                 # resolver, root and TLD named.conf templates
 ├── detection/
+│   ├── capture.py                 # Merges the per-interface traffic captures of a window
 │   ├── evaluate.py                # Detector loading, peacetime and wartime loops, allowlists
 │   ├── exfil_payload.py           # Decodes DNSExfiltrator traffic: init, data, dilution, net volume
-│   ├── paxson_bound.py            # Paxson bound: upper bound on the bytes tunnel queries can carry
+│   ├── paxson_bound.py            # Paxson bound: upper bound on the bytes tunnel queries (and responses) can carry
 │   ├── reporting.py               # Run directory: run.json, run.log, configs/
 │   ├── monitoring.py              # Live metrics (metrics.jsonl) and dashboard control requests
 │   ├── report_charts.py           # Charts and report.html of a run
+│   ├── wire.py                    # Parses the raw DNS message the collector adds (exact labels, types, RDLENGTH, EDNS)
 │   ├── detector_base/
 │   │   ├── detector_base.py       # Detector base class and metrics
 │   │   ├── feature_extraction.py  # Helpers for DNS-collector events, eTLD+1 handling
 │   │   ├── metrics.py             # TPR / FPR helpers
 │   │   └── readfile.py            # Follows the DNS-collector JSON log
-│   └── detectors/                 # One directory per detection method (not versioned)
+│   └── detectors/                 # One directory per detection method (only MarkAll is versioned)
 ├── docker/
 │   ├── docker-compose.yml         # Resolver, simulated root/TLD, collector, replayer, DNSExfiltrator
 │   ├── dnsexfiltrator-client/     # Client source and image; data/ holds the files to exfiltrate
 │   ├── dnsexfiltrator-server/     # Server image; volume/ holds the server script
 │   ├── dnsexfiltrator-tests/      # Protocol test suites for the tool
 │   ├── dns-collector/             # Collector config; logs/ holds dnslogs.json
-│   └── pcap-replayer/             # tcpreplay image
+│   └── pcap-replayer/             # tcpreplay and tcpdump image
 ├── documentation/                 # This documentation
 ├── tests/                         # pytest suite (no Docker needed)
 └── scripts/
@@ -50,13 +52,17 @@ The suite runs without Docker. Run it after every change to `main.py`, `detectio
 | Module | Covers |
 | --- | --- |
 | `test_detector_base.py` | Confusion counts, leakage volumes, allowlist, `reset()`, feature helpers |
-| `test_wartime_evaluation.py` | Peacetime and wartime evaluation, stop reasons, malformed names, subdomain case |
-| `test_log_reader.py` | Collector log reader, timer and transfer-complete window ends |
+| `test_wartime_evaluation.py` | Peacetime and wartime evaluation, stop reasons, malformed names, subdomain case, FPR without allowlist |
+| `test_rules.py` | Lossless query names, protocol filter and domain block (`tunnel_blocked`), suspicious features and the predetector modes |
+| `test_log_reader.py` | Collector log reader; timer and transfer-complete window ends, which catch up with the log first; a dashboard stop, which does not |
 | `test_config.py` | `config.yaml` validation: DNSExfiltrator configurations, durations, replays, pcaps |
 | `test_watchers.py` | Phase timers, transfer and process-end watchers, transfer progress |
 | `test_docker_commands.py` | Container commands and the generated BIND configuration (Docker is mocked) |
 | `test_exfil_volume.py` | DNSExfiltrator net volume, ULV/DLV shares, Paxson bound per window |
 | `test_paxson_bound.py` | The Paxson bound itself (`detection/paxson_bound.py`) |
+| `test_wire.py` | Raw DNS message parser (`detection/wire.py`) on packets built with dnspython (EDNS, NULL, TXT, unknown types, SVCB, compression, truncation, dotted labels), names and types restored from it, eTLD+1 without URL parsing |
+| `test_data_channels.py` | Bytes per data channel and the downlink (C2) Paxson bound per window and detector |
+| `test_capture.py` | Merging the per-interface traffic captures (`detection/capture.py`) |
 | `test_run_report.py` | Run directory, `run.json`, `run.log`, charts, `report.html`, metrics, dashboard controls |
 | `test_dashboard.py` | Dashboard server: run listing, control endpoint protection, log chunks |
 | `test_wartime_wiring.py` | Order of the Docker orchestration steps in `main.py`, checked on its source |
@@ -89,9 +95,13 @@ Both are self-contained Python re-implementations of the client and server logic
 
 The BIND and DNS-collector images in `docker/docker-compose.yml` are pinned by digest, so every run uses the same resolver and collector versions (the git commit in `run_info` identifies them). To update, pull the new image, take its digest from `docker image inspect --format '{{index .RepoDigests 0}}' <image>`, replace it in the compose file and rerun a short experiment.
 
-`pyppmd` and `dnspython` are pinned for the [Paxson bound](detectors.md#paxson-bound): the PPMd implementation determines the compressed sizes, and `dnspython` maps query type names to their numbers. Their versions are stored in every window file (`metadata.paxson_bound.versions`).
+`pyppmd` is pinned for the [Paxson bound](detectors.md#paxson-bound): the PPMd implementation determines the compressed sizes. Its version is stored in every window file (`metadata.paxson_bound.versions`). `dnspython` (`requirements-dev.txt`) only builds the DNS messages of the tests.
 
 Optional on the host: `editcap` (Wireshark) to cut the peacetime part off the benign pcap, see [Run lifecycle](run-lifecycle.md#2-peacetime-optional).
+
+## Adding a detector
+
+See [Writing a detector](detectors.md#writing-a-detector).
 
 ## Adding a tunneling tool
 

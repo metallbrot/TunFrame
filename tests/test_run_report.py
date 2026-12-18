@@ -167,7 +167,7 @@ def test_dns_details_split_benign_and_tunnel_traffic(sampled_metrics):
     assert detail['qtypes'] == {'b': {'A': 4}, 't': {'A': 2}}
     assert detail['qname_len']['b'] == {'10': 4}
     assert sum(detail['entropy']['t'].values()) == 2
-    assert detail['avg']['b']['query_bytes'] == 50.0
+    assert detail['avg']['b']['query_bytes'] == 31.0   # dns.length: header 12 + question 19
     assert any('dns_detail' in s for s in samples)
 
 

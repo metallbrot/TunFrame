@@ -6,7 +6,10 @@ top domains, the DNSExfiltrator transfer progress from the server log, and CPU
 and memory of this process and of the Docker containers. Every few samples it
 adds ``dns_detail``: query and answer record types, transport protocol, query
 name length and subdomain entropy distributions and packet sizes, each split
-into benign and tunnel traffic.
+into benign and tunnel traffic. ``rules`` carries the lines the protocol
+filter dropped (``pv``: protocol violations, ``bl``: lines of blocked domains)
+and the lines with a suspicious feature (``sf``) in the interval, as counted
+by the evaluation loops (``detection.protocol_filter.LIVE``).
 
 ``ControlWatcher`` reads ``control.json`` (written by the dashboard) and hands
 new requests to a callback.
@@ -25,8 +28,10 @@ from datetime import datetime
 from pathlib import Path
 
 from detection.detector_base.feature_extraction import (
-    extract_subdomain_string, get_fqdn, get_registered_domain, is_response, json_safe_get, shannon_entropy,
+    extract_subdomain_string, get_fqdn, get_registered_domain, is_response, json_safe_get, restore_raw_names,
+    shannon_entropy,
 )
+from detection.protocol_filter import LIVE as RULE_COUNTS
 from detection.detector_base.readfile import log_end_offset, readjson
 
 _ANSI = re.compile(rb"\x1b\[[0-9;]*m")
@@ -155,6 +160,7 @@ class MetricsSampler:
         self.detail = {k: {"b": Counter(), "t": Counter()} for k in
                        ("qtypes", "answer_types", "protocols", "qname_len", "entropy")}
         self.sizes = {"b": Counter(), "t": Counter()}   # q/r bytes and counts
+        self._rules_seen = Counter(RULE_COUNTS)            # rule counters at the last sample
 
     def start(self) -> "MetricsSampler":
         for thread in self._threads:
@@ -195,6 +201,7 @@ class MetricsSampler:
             self._stop.wait(self.resource_interval)
 
     def _count(self, event: dict, interval: Counter) -> None:
+        restore_raw_names(event)
         if get_fqdn(event) is None:
             return
         domain = get_registered_domain(event)
@@ -250,6 +257,9 @@ class MetricsSampler:
         with self._lock:
             exfil = self._exfil.poll() if self._exfil else None
             containers = dict(self._containers)
+        rules_now = Counter(RULE_COUNTS)
+        rules = {key: rules_now[key] - self._rules_seen[key] for key in ("pv", "bl", "sf")}
+        self._rules_seen = rules_now
         state = self.report.state
         seconds = max(seconds, 1e-6)
         sample = {
@@ -265,6 +275,7 @@ class MetricsSampler:
                 "total_queries": self.totals["q"], "total_tunnel_queries": self.totals["tq"],
                 "unique_domains": len(self.unique),
             },
+            "rules": rules,
             "rcodes": dict(self.rcodes),
             "top_domains": [[d, n, d in self.tunnel_domains] for d, n in self.top.most_common(self.TOP_DOMAINS)],
             "exfil": exfil,

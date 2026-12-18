@@ -7,6 +7,7 @@ const pct = v => `${v.toFixed(1)} %`, pct0 = v => `${v.toFixed(0)} %`;
 // Net leak: bytes that left before the detector's alarm, one variable for every window: decoded
 // file bytes in DNSExfiltrator windows, the Paxson bound in tunnel replays. ULV %: the net leak over
 // the whole transfer (file size, or the window's Paxson bound). DLV %: the raw downlink share.
+// Net leak down: the downlink (C2) Paxson bound of the responses before the alarm; Paxson DLV %: its share.
 // Paxson leak / Paxson ULV %: the bound itself, shown separately only in the per-window views.
 const METRICS = [
   {key: "f1", label: "F1", max: 1, fmt: v => v.toFixed(3), cell: v => v.toFixed(2)},
@@ -15,17 +16,23 @@ const METRICS = [
   {key: "fpr", label: "FPR", lower: true, fmt: v => v.toPrecision(3), cell: v => v ? v.toPrecision(2) : "0"},
   {key: "net_up_bytes", label: "Net leak", lower: true, fmt: TF.fmtBytes, cell: TF.fmtBytes, axis: TF.fmtBytes},
   {key: "paxson_up_bytes", label: "Paxson leak", lower: true, fmt: TF.fmtBytes, cell: TF.fmtBytes, axis: TF.fmtBytes},
+  {key: "net_down_bytes", label: "Net leak down", lower: true, fmt: TF.fmtBytes, cell: TF.fmtBytes, axis: TF.fmtBytes},
   {key: "traffic_volume_up_bytes", label: "Leak up", lower: true, fmt: TF.fmtBytes, cell: TF.fmtBytes, axis: TF.fmtBytes},
   {key: "runtime", label: "Runtime", lower: true, fmt: v => `${v.toFixed(1)} s`, cell: v => `${v.toFixed(1)}s`},
   // Leaked shares: secondary to the absolute volumes above, kept at the end.
   {key: "ulv_percent", label: "ULV %", max: 100, lower: true, fmt: pct, cell: v => `${v.toFixed(0)}%`, axis: pct0},
   {key: "dlv_percent", label: "DLV %", max: 100, lower: true, fmt: pct, cell: v => `${v.toFixed(0)}%`, axis: pct0},
   {key: "paxson_ulv_percent", label: "Paxson ULV %", max: 100, lower: true, fmt: pct, cell: v => `${v.toFixed(0)}%`, axis: pct0},
+  {key: "paxson_dlv_percent", label: "Paxson DLV %", max: 100, lower: true, fmt: pct, cell: v => `${v.toFixed(0)}%`, axis: pct0},
 ];
 // Benign-only ranking columns (benign-only window: every alarm is a false positive). "tunnel":
 // needs finished tunnel configurations. tunnel_fpr: mean FPR over them; change: tunnel minus benign.
 const BENIGN_COLUMNS = [
   {key: "fpr", label: "FPR benign-only", fmt: v => fmtFpr(v), lower: true, meter: true},
+  {key: "fpr_global_allowlist", label: "FPR global AL", fmt: v => fmtFpr(v), lower: true,
+   title: "FPR of a copy of the detector that saw the same lines with the global allowlist only (no peacetime alarms)"},
+  {key: "fpr_no_allowlist", label: "FPR no AL", fmt: v => fmtFpr(v), lower: true,
+   title: "FPR of a copy of the detector that saw the same lines without any allowlist"},
   {key: "tunnel_fpr", label: "FPR with tunnel", fmt: v => fmtFpr(v), lower: true, tunnel: true,
    title: "mean FPR over the finished tunnel configurations"},
   {key: "change", label: "Change", fmt: v => (v > 0 ? "+" : "") + fmtFpr(v), lower: true, tunnel: true,
@@ -84,7 +91,7 @@ const RANK_COLUMNS = [
   {key: "fpr", label: "FPR", fmt: v => v.toPrecision(3), lower: true},
   {key: "detected", label: "Detected"},
   {key: "runtime", label: "Runtime", fmt: v => `${v.toFixed(1)} s`, lower: true},
-  {key: "dlv_percent", label: "DLV %", fmt: pct, lower: true, title: "share of the tunnel's answer bytes before the alarm"},
+  {key: "dlv_percent", label: "DLV %", fmt: pct, lower: true, title: "share of the tunnel's response RDATA bytes before the alarm"},
 ];
 const axisFmt = m => m.axis || (m.max === 1 ? (v => v.toFixed(1)) : TF.fmtCompact);
 // Resource series keep their color across runs: color follows the entity.
@@ -93,7 +100,11 @@ const RESOURCE_ENTITIES = ["main.py", "resolver", "root-simulator", "tld-simulat
 const ENDED_BY = {transfer_complete: "transfer complete", replay_complete: "pcap replayed", replay_ended: "replay exited",
                   client_exited: "client exited", all_detected: "all detected", timer: "timer",
                   log_ended: "log ended", interrupted: "interrupted", user_skip: "skipped from dashboard",
-                  user_stop: "stopped from dashboard"};
+                  user_stop: "stopped from dashboard", tunnel_blocked: "tunnel blocked"};
+// Suspicious features (tunframe.suspicious, detection/predetector.py) as labelled in the rules card.
+const FEATURE_LABELS = {non_dns_character: "non-DNS character", long_domain: "long name", large_packet: "large packet",
+                        uncommon_qtypes: "uncommon query type", excessive_labels: "many labels",
+                        unallowed_chars: "unallowed characters", high_entropy: "high entropy"};
 const STATUS_ICON = {completed: "✓", running: "●", skipped: "⊘", failed: "✕", interrupted: "■", pending: "○", "not-run": "–", done: "✓"};
 const HIDDEN_PARAMS = new Set(["password", "name"]);
 
@@ -599,17 +610,17 @@ function renderWartimeRanking() {
     groups: configs.map(c => ({name: c.name, values: {"Net leak": valueOf(c, det, "net_up_bytes"),
       "Leak up (raw)": valueOf(c, det, "traffic_volume_up_bytes")}})),
   });
-  const cols = ["f1", "precision", "recall", "fpr", "tp", "fp", "fn", "tn", "paxson_up_bytes", "net_up_bytes", "traffic_volume_up_bytes", "runtime", "ulv_percent", "paxson_ulv_percent", "dlv_percent"];
+  const cols = ["f1", "precision", "recall", "fpr", "tp", "fp", "fn", "tn", "paxson_up_bytes", "net_up_bytes", "traffic_volume_up_bytes", "runtime", "ulv_percent", "paxson_ulv_percent", "dlv_percent", "net_down_bytes", "paxson_dlv_percent"];
   const fmts = {precision: v => v.toFixed(3), recall: v => v.toFixed(3), f1: v => v.toFixed(3), fpr: v => v.toPrecision(3),
                 ulv_percent: pct, dlv_percent: pct, net_up_bytes: TF.fmtBytes, traffic_volume_up_bytes: TF.fmtBytes, paxson_ulv_percent: pct, paxson_up_bytes: TF.fmtBytes,
-                runtime: v => `${v.toFixed(1)} s`};
+                net_down_bytes: TF.fmtBytes, paxson_dlv_percent: pct, runtime: v => `${v.toFixed(1)} s`};
   const groupOf = new Map((run.config_groups || []).map(g => [g.name, g.group]));
   let last = null;
   $("det-table").innerHTML = `<tr><th>Configuration</th><th>F1</th><th>Precision</th><th>Recall</th><th>FPR</th>
       <th>TP</th><th>FP</th><th>FN</th><th>TN</th><th>Paxson leak</th><th>Net leak</th><th>Leak up (raw)</th><th>Runtime</th>
-      <th>ULV %</th><th>Paxson ULV %</th><th>DLV %</th></tr>`
+      <th>ULV %</th><th>Paxson ULV %</th><th>DLV %</th><th>Net leak down</th><th>Paxson DLV %</th></tr>`
     + configs.map(c => {
-      const g = groupOf.get(c.name), head = sections && g !== last ? `<tr class="group-row"><td class="l" colspan="16">${TF.esc(g || "")}</td></tr>` : "";
+      const g = groupOf.get(c.name), head = sections && g !== last ? `<tr class="group-row"><td class="l" colspan="18">${TF.esc(g || "")}</td></tr>` : "";
       last = g;
       return head + `<tr><td>${TF.esc(c.name)}</td>${cols.map(k => `<td>${show(valueOf(c, det, k), fmts[k] || String)}</td>`).join("")}</tr>`;
     }).join("");
@@ -929,6 +940,30 @@ function renderPaxsonRanking() {
         state.paxsonAll ? `Show the top ${LIMIT} only` : `Show all ${rows.length} rows`}</button></td></tr>` : "");
 }
 
+// Protocol filter and suspicious features: one table per finished window (dataset_statistics).
+function renderRules() {
+  const wins = (state.run.configs || []).filter(c => c.dataset_statistics?.suspicious_features);
+  if (!wins.length) {
+    $("rules-tables").innerHTML = '<p class="muted">No window with filter statistics yet (written when a window finishes)</p>';
+    return;
+  }
+  const num = v => TF.fmtCompact(v ?? 0);
+  $("rules-tables").innerHTML = wins.map(c => {
+    const s = c.dataset_statistics;
+    const byRule = Object.entries(s.protocol_violations_by_rule || {}).map(([k, v]) => `${TF.esc(k)} ${num(v)}`).join(", ");
+    const blocked = (s.blocked_domains || []).map(b =>
+      `${TF.esc(b.domain)}${b.tunnel ? '<span class="tag">tunnel</span>' : ""}`).join(", ");
+    const features = Object.entries(s.suspicious_features).map(([f, v]) =>
+      `<tr><td>${TF.esc(FEATURE_LABELS[f] || f)}</td><td class="mono">${num(v.tunnel)}</td><td class="mono">${num(v.benign)}</td></tr>`).join("");
+    return `<div><h3>${TF.esc(c.name)} <span class="muted small">${TF.esc(endedBy(c))}</span></h3><div class="table-wrap"><table>
+      <tr><td>Protocol violations</td><td class="mono" colspan="2">${num(s.protocol_violation_lines)}${byRule ? ` <span class="muted small">${byRule}</span>` : ""}</td></tr>
+      <tr><td>Dropped (domain blocked)</td><td class="mono" colspan="2">${num(s.domain_blocked_lines)}</td></tr>
+      <tr><td>Blocked domains</td><td class="wrap" colspan="2">${blocked || "–"}</td></tr>
+      <tr><th class="l">Suspicious feature</th><th>Tunnel</th><th>Benign</th></tr>${features}
+    </table></div></div>`;
+  }).join("");
+}
+
 // Compare: two detectors over the finished tunnel configurations, or two configurations over the
 // detectors. better: which direction is better for a DETECTOR (higher F1, lower leak). In the
 // configuration mode the "harder" configuration is the one that is worse for the detector.
@@ -1093,7 +1128,7 @@ function renderAll() {
   if (!state.run) return;
   renderTop(); renderWarnings(); renderKPIs(); renderTimes(); renderCurrent(); renderTunnelCards();
   renderTraffic(); renderResources(); renderResults(); renderBreakdown();
-  renderHeat(); renderDetectors(); renderConfigRanking(); renderCompare(); renderPaxsonRanking(); renderTradeoff(); renderSweeps(); renderRecords();
+  renderHeat(); renderDetectors(); renderConfigRanking(); renderCompare(); renderPaxsonRanking(); renderRules(); renderTradeoff(); renderSweeps(); renderRecords();
 }
 
 function renderEmpty() {

@@ -54,3 +54,26 @@ def test_tunnel_cache_flush_covers_resolver_root_and_tld(docker_calls):
     assert main.flush_tunnel_cache(['tunnel.com'])
     assert [c[2] for c in docker_calls] == list(dcg.BIND_SERVERS)
     assert all(c[-2:] == ['flushtree', 'tunnel.com'] for c in docker_calls)
+
+
+def test_capture_runs_one_tcpdump_per_interface_and_stops_with_sigterm(docker_calls, monkeypatch, tmp_path):
+    monkeypatch.setitem(main.CAPTURE, 'enabled', True)
+    main.capture_start('baseline')
+    start = docker_calls[0]
+    assert start[:5] == ['docker', 'exec', '-d', 'pcap-replayer', 'sh']
+    assert '-i replay0 -w /tmp/tunframe-captures/1-replay0.pcap port 53' in start[-1]
+    assert '-i "$client" -w /tmp/tunframe-captures/2-client.pcap port 53' in start[-1]
+    assert main.CAPTURE['window'] == 'baseline'
+    docker_calls.clear()
+    monkeypatch.setattr(main, 'REPORT', main.RunReport(tmp_path, 'capture'))
+    main.capture_stop()
+    assert docker_calls[0] == ['docker', 'exec', 'pcap-replayer', 'pkill', '-TERM', '-x', 'tcpdump']
+    assert docker_calls[-1][:2] == ['docker', 'cp']
+    assert main.CAPTURE['window'] is None
+
+
+def test_capture_is_a_no_op_unless_enabled(docker_calls, monkeypatch):
+    monkeypatch.setitem(main.CAPTURE, 'enabled', False)
+    main.capture_start('baseline')
+    main.capture_stop()
+    assert docker_calls == []

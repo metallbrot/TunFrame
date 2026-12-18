@@ -14,6 +14,8 @@ import tldextract
 from datetime import datetime
 from fqdn import FQDN
 
+from detection import wire
+
 def format_bytes(bytes_val):
     """Convert bytes to the largest appropriate unit (KB, MB, GB, TB)"""
     for unit in ['bytes', 'KB', 'MB', 'GB', 'TB']:
@@ -38,24 +40,196 @@ def get_fqdn(event: Dict) -> str:
     fqdn = json_safe_get(event, "dns.qname")
     return fqdn
 
+
+class MissingRawMessage(ValueError):
+    """A collector line without the raw DNS message (``extracted.dns_payload``)."""
+
+
+def restore_raw_names(event: Dict) -> Dict:
+    """Read the line's DNS fields from its raw message (``extracted.dns_payload``).
+
+    Every line must carry the whole DNS message (collector option
+    ``extract.add-payload``, docker/dns-collector/config/config.yml); the
+    collector's JSON is lossy (see documentation/architecture.md). The message
+    is parsed by ``detection/wire.py`` and ``dns.qname`` is replaced by the
+    query name exactly as it was on the wire.
+
+    The name is decoded as Latin-1: every byte becomes exactly one character
+    U+0000-U+00FF, so its length is its length on the wire and ``wire_bytes()``
+    gives the bytes back. ASCII names are unchanged; a non-ASCII name looks as
+    DNS defines it, as bytes (UTF-8 ``ä`` is the two characters ``Ã¤``). Labels
+    are joined with ``.``; a label that itself contains the byte 0x2E cannot be
+    told apart in that string, so the event then gets ``tunframe.dotted_label``
+    and ``tunframe.qname_labels`` (the labels).
+
+    Set on the event (``tunframe``): ``qtype_num``, ``qclass_num`` (numbers,
+    also for types the collector calls ``UNKNOWN``), ``name_payload`` (bytes of
+    the labels left of the registered domain), ``channels`` (``{"up": {...}}``
+    for a query, ``{"down": {...}}`` for a response, see
+    ``wire.channel_bytes()``) and ``wire_error`` if the message could not be
+    read to its end (the collector marks such a packet malformed, and the
+    protocol filter drops it). A message without a question keeps the
+    collector's ``dns.qname`` (``"-"``). A packet the collector marked
+    malformed may be empty; it counts as unreadable, not as missing.
+
+    Returns:
+        dict: ``event``, changed in place.
+
+    Raises:
+        MissingRawMessage: A line not marked malformed has no raw message.
+    """
+    dns = event.get("dns") if isinstance(event, dict) else None
+    if not isinstance(dns, dict):
+        return event
+    payload = wire.payload_of(event)
+    if payload is None and dns.get("malformed-packet") is True:
+        payload = b""
+    if payload is None:
+        raise MissingRawMessage(
+            "collector line without extracted.dns_payload: the collector must run with extract.add-payload "
+            "(docker/dns-collector/config/config.yml)")
+    msg = wire.parse(payload)
+    tunframe = _tunframe(event)
+    if msg is None:
+        tunframe["wire_error"] = "shorter than a DNS header"
+        tunframe["name_payload"] = 0
+        qr = json_safe_get(event, "dns.flags.qr") is True
+        tunframe["channels"] = {"down": {"answer": 0, "authority": 0, "additional": 0, "edns": 0}} if qr \
+            else {"up": {"name": 0, "edns": 0, "records": 0}}
+        return event
+    if msg.error:
+        tunframe["wire_error"] = msg.error
+    question = msg.questions[-1] if msg.questions else None   # the collector reports the last question
+    name_payload = 0
+    if question is not None:
+        labels = [label.decode("latin-1") for label in question.labels]
+        dns["qname"] = ".".join(labels)
+        tunframe["qtype_num"] = question.qtype
+        tunframe["qclass_num"] = question.qclass
+        if any("." in label for label in labels):
+            tunframe["dotted_label"] = True
+            tunframe["qname_labels"] = labels
+        name_payload = _label_payload(labels)
+    tunframe["name_payload"] = name_payload
+    tunframe["channels"] = {"down" if msg.qr else "up": wire.channel_bytes(msg, name_payload)}
+    return event
+
+
+def _restored(event: Dict) -> Dict:
+    """The event's ``tunframe`` fields, reading the raw message first if that has not been done."""
+    tunframe = event.get("tunframe") if isinstance(event, dict) else None
+    if not isinstance(tunframe, dict) or "channels" not in tunframe:
+        restore_raw_names(event)
+        tunframe = event["tunframe"]
+    return tunframe
+
+
+def _tunframe(event: Dict) -> Dict:
+    tunframe = event.get("tunframe")
+    if not isinstance(tunframe, dict):
+        tunframe = event["tunframe"] = {}
+    return tunframe
+
+
+def _label_payload(labels: list) -> int:
+    """Bytes of the labels left of the registered domain (0 without one), exact per wire label.
+
+    Unlike counting the joined name, a byte 0x2E inside a label counts as payload. If a dotted
+    label straddles the registered domain, every label byte not in the registered domain counts.
+    """
+    registered = registered_domain(".".join(labels))
+    if not registered:
+        return 0
+    for k in range(len(labels)):
+        if len(".".join(labels[k:])) == len(registered):
+            return sum(len(label) for label in labels[:k])
+    return max(0, sum(len(label) for label in labels) - (len(registered) - registered.count(".")))
+
+
+def is_dotted_label(event: Dict) -> bool:
+    """True if a label of the query name contains the byte 0x2E (known only from the raw message)."""
+    return json_safe_get(event, "tunframe.dotted_label") is True
+
+
+def channel_bytes(event: Dict, direction: str):
+    """Raw bytes per data channel of the line (``tunframe.channels``), ``None`` for the other direction."""
+    return _restored(event)["channels"].get(direction)
+
+
+def qtype_num(event: Dict):
+    """Numeric query type from the raw message, ``None`` for a message without a question."""
+    return _restored(event).get("qtype_num")
+
+
+def wire_bytes(name: str) -> bytes:
+    """The bytes of a query name (or part of one) as ``restore_raw_names()`` wrote it (Latin-1).
+
+    A character above U+00FF cannot come from the wire (e.g. a name written
+    by hand); it is counted as UTF-8.
+    """
+    try:
+        return name.encode("latin-1")
+    except UnicodeEncodeError:
+        return name.encode("utf-8", "surrogateescape")
+
+
+# DNS compares names case-insensitively for ASCII letters only (RFC 4343); every other byte keeps its value.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
+def ascii_lower(text: str) -> str:
+    """``text`` with only the ASCII letters lowercased (RFC 4343)."""
+    return text.translate(_ASCII_LOWER)
+
+
+def ascii_upper(text: str) -> str:
+    """``text`` with only the ASCII letters uppercased (RFC 4343)."""
+    return text.translate(_ASCII_UPPER)
+
+
+def printable(text) -> str:
+    """``text`` with non-printable characters (control characters, lone surrogates) escaped.
+
+    Names from the traffic can contain anything; this keeps them from driving
+    the terminal or breaking a UTF-8 log file.
+    """
+    return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" for c in str(text))
+
 # Single source of truth for the eTLD+1 aggregation key. Offline (bundled PSL
 # snapshot of the pinned tldextract version, no fetch, no cache) so results are
 # reproducible; ICANN section only, private suffixes such as duckdns.org or
 # github.io are NOT treated as public suffixes.
 # Keep in sync with PSL_EXTRACT in docker/dnsexfiltrator-server/volume/dnsExfiltrator.py.
 _EXTRACT = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None, include_psl_private_domains=False)
+_ASCII_SPACE = " \t\r\n\x0b\x0c"
+
+
+def split_name(name: str):
+    """Split a DNS name into subdomain, domain and public suffix (tldextract ``ExtractResult``).
+
+    ``TLDExtract.__call__`` parses its input as a URL: ``:``, ``/``, ``?``,
+    ``#``, ``@`` and ``[`` cut the name short or drop a prefix, so the query
+    ``a:b.tunnel.com`` would get no registered domain at all and
+    ``a.tunnel.com/x.org`` would count as ``tunnel.com``, while the resolver
+    routes it to ``com/x.org``. Query names may contain any byte, so only the
+    PSL lookup on the dot-separated labels is used (``_extract_netloc()`` of the
+    pinned tldextract; tests/test_rules.py checks this). Letter case is kept.
+    """
+    return _EXTRACT._extract_netloc(name, None)
 
 
 def normalize_name(name) -> str:
     """Return a DNS name in the canonical form used everywhere in TunFrame.
 
-    Lowercase, surrounding whitespace and a trailing dot removed. DNS names are
-    case-insensitive, so ground truth, alarms and allowlists all compare this
-    form. ``None`` and non-strings become ``""``.
+    ASCII letters lowercased (RFC 4343: every other byte keeps its value, so
+    ``\xc0bc.com`` and ``\xe0bc.com`` stay two domains), surrounding ASCII
+    whitespace and a trailing dot removed. Ground truth, alarms and allowlists
+    all compare this form. ``None`` and non-strings become ``""``.
     """
     if not isinstance(name, str):
         return ""
-    return name.strip().rstrip('.').lower()
+    return ascii_lower(name.strip(_ASCII_SPACE).rstrip('.'))
 
 
 def registered_domain(name) -> str:
@@ -64,7 +238,7 @@ def registered_domain(name) -> str:
     Example: ``A.b.Example.CO.uk.`` -> ``example.co.uk``. Names without a
     registrable part (``localhost``, a bare suffix) return ``""``.
     """
-    ext = _EXTRACT(normalize_name(name))
+    ext = split_name(normalize_name(name))
     if not ext.domain or not ext.suffix:
         return ""
     return f"{ext.domain}.{ext.suffix}"
@@ -78,7 +252,7 @@ def subdomain_labels(name) -> list:
     """
     if not isinstance(name, str):
         return []
-    ext = _EXTRACT(name.strip().rstrip('.'))
+    ext = split_name(name.strip(_ASCII_SPACE).rstrip('.'))
     if not ext.domain or not ext.suffix or not ext.subdomain:
         return []
     return ext.subdomain.split('.')
@@ -145,14 +319,14 @@ def apply_subdomain_case(name: str, case: str) -> str:
     """
     if case == "preserve":
         return name
-    ext = _EXTRACT(name.rstrip('.'))
+    ext = split_name(name.rstrip('.'))
     prefix = ext.subdomain
     if not ext.domain or not ext.suffix or not prefix or not name.startswith(prefix):
         return name
     if case == "lowercase":
-        cased = prefix.lower()
+        cased = ascii_lower(prefix)
     elif case == "uppercase":
-        cased = prefix.upper()
+        cased = ascii_upper(prefix)
     else:
         cased = _dns0x20(prefix, name.rstrip('.').lower())
     return cased + name[len(prefix):]
@@ -182,7 +356,7 @@ def normalize_tunneling_domains(domains) -> list:
     result = []
     for entry in domains or []:
         name = normalize_name(entry)
-        if not _EXTRACT(name).suffix:
+        if not split_name(name).suffix:
             raise ValueError(f"Tunneling domain '{entry}' has no valid public suffix (ICANN PSL).")
         registered = registered_domain(name)
         if registered != name:
@@ -283,6 +457,8 @@ def query_payload_bytes(event: Dict) -> int:
     The payload is every label left of the registered domain, counted in bytes
     without the separating dots. Example: ``seq.abcdef.tunnel.com`` carries
     ``len("seq") + len("abcdef") = 9`` bytes. Apex queries carry 0 bytes.
+    Counted per wire label from the raw message (a 0x2E byte inside a label
+    counts), for queries and responses alike.
 
     Args:
         event: Parsed DNS-collector event.
@@ -290,34 +466,16 @@ def query_payload_bytes(event: Dict) -> int:
     Returns:
         int: Payload size in bytes.
     """
-    return sum(len(label.encode("utf-8")) for label in subdomain_labels(get_fqdn(event)) if label)
-
-
-# RDATA wire sizes of fixed-size record types, in bytes.
-_FIXED_RDATA_BYTES = {"A": 4, "AAAA": 16}
-# Record types whose RDATA is a single domain name.
-_NAME_RDATA_TYPES = {"CNAME", "NS", "PTR", "DNAME"}
-
-
-def _name_wire_bytes(name: str) -> int:
-    """Wire size of a domain name: one length octet per label plus the root octet."""
-    labels = [label for label in str(name).strip(".").split(".") if label]
-    return sum(len(label.encode("utf-8")) + 1 for label in labels) + 1
+    return _restored(event)["name_payload"]
 
 
 def answer_payload_bytes(event: Dict) -> int:
     """Return the RDATA volume carried by the answer section of a response.
 
-    Sizes per answer record:
-
-    * A: 4 bytes, AAAA: 16 bytes.
-    * CNAME, NS, PTR, DNAME: wire size of the target name.
-    * MX: 2 bytes preference plus the wire size of the exchange name.
-    * Fallback for every other type (TXT, SVCB, NULL, ...): the UTF-8 byte
-      length of DNS-collector's textual ``rdata``. This approximates the
-      payload and ignores length octets.
-
-    Responses without answer records (for example NXDOMAIN) carry 0 bytes.
+    The sum of the RDLENGTH of every answer record, from the raw message
+    (``tunframe.channels.down.answer``), whatever its type (NULL, TXT with its
+    length octets, compressed names as sent, ...). Queries and responses
+    without answer records (for example NXDOMAIN) carry 0 bytes.
 
     Args:
         event: Parsed DNS-collector event.
@@ -325,23 +483,35 @@ def answer_payload_bytes(event: Dict) -> int:
     Returns:
         int: Answer payload in bytes.
     """
-    answers = json_safe_get(event, "dns.resource-records.an", []) or []
-    total = 0
-    for rr in answers:
-        if not isinstance(rr, dict):
-            continue
-        rtype = str(rr.get("rdatatype", "")).upper()
-        rdata = rr.get("rdata", "")
-        if rtype in _FIXED_RDATA_BYTES:
-            total += _FIXED_RDATA_BYTES[rtype]
-        elif rtype in _NAME_RDATA_TYPES:
-            total += _name_wire_bytes(rdata)
-        elif rtype == "MX":
-            parts = str(rdata).split()
-            total += 2 + _name_wire_bytes(parts[-1] if parts else "")
-        else:
-            total += len(str(rdata).encode("utf-8"))
-    return total
+    channels = channel_bytes(event, "down")
+    return channels["answer"] if channels is not None else 0
+
+
+# Data channels whose bytes cross a recursive resolver (end-to-end): they make up the raw
+# volumes tunnel_up_bytes / tunnel_down_bytes and traffic_volume_*. The hop-by-hop channels
+# (EDNS options, records in a query) are only reported per channel. documentation/detectors.md,
+# Data channels.
+END_TO_END_CHANNELS = {"up": ("name",), "down": ("answer", "authority", "additional")}
+
+
+def line_channels(event: Dict) -> tuple:
+    """``(direction, {channel: bytes})`` of a line from its raw message; ``"up"`` (query) or ``"down"``."""
+    direction, channels = next(iter(_restored(event)["channels"].items()))
+    return direction, channels
+
+
+def channel_total(direction: str, channels: dict) -> int:
+    """Bytes of the end-to-end channels among ``channels``."""
+    return sum(channels.get(channel, 0) for channel in END_TO_END_CHANNELS[direction])
+
+
+def response_payload_bytes(event: Dict) -> int:
+    """RDATA bytes of all records of a response (answer, authority, additional; OPT excluded).
+
+    The RDLENGTH from the raw message; 0 for a query.
+    """
+    direction, channels = line_channels(event)
+    return channel_total("down", channels) if direction == "down" else 0
 
 
 def count_long_consonant_sequences(text: str, min_length: int = 4) -> int:
@@ -496,31 +666,40 @@ def validate_fqdn(logline: Dict) -> bool:
 
 # Characters a DNS name may contain on the wire as TunFrame treats it: ASCII letters, digits,
 # hyphen and underscore (_dmarc, _domainkey, _tcp), with dots between the labels. Anything else
-# (non-ASCII letters, U+FFFD from undecodable bytes, control characters, spaces, '*', '/', the
-# backslash escapes the collector writes for special bytes) is a non-DNS character.
+# (bytes 0x80-0xFF, control characters, spaces, '*', '/', backslashes) is a non-DNS character.
 _NON_DNS_CHARACTER = re.compile(r"[^A-Za-z0-9_.-]")
-# Problems that raise an alarm for every detector in wartime (see detection/evaluate.py).
-AUTO_ALARM_PROBLEMS = frozenset({"non_dns_character"})
 
 
-def query_name_problem(qname):
-    """Why a query name cannot be evaluated as is, or ``None`` if it can.
+def has_empty_label(qname) -> bool:
+    """True for a leading dot or ``..`` inside the name (one trailing root dot is fine), or no name."""
+    if not isinstance(qname, str):
+        return True
+    name = qname[:-1] if qname.endswith(".") else qname
+    return not name or name.startswith(".") or ".." in name
+
+
+def query_name_problem(qname, dotted_label: bool = False):
+    """Why a query name breaks TunFrame's name rules, or ``None`` if it does not.
 
     * ``"non_dns_character"``: a character other than ASCII letters, digits,
-      ``-``, ``_`` and the dots between labels. In wartime such a line raises
-      an alarm on its registered domain for every detector.
+      ``-``, ``_`` and the dots between labels; also a dot inside a label
+      (``dotted_label``, see ``is_dotted_label()``). One of the suspicious features
+      (``detection/predetector.py``); what happens to the line depends on
+      ``rules.predetector``.
     * ``"empty_label"``: a leading dot or ``..`` inside the name (one trailing
-      root dot is fine). Dropped.
-    * ``None``: only DNS characters, including underscores and labels longer
-      than 63 characters (valid DNS, though not valid host names).
+      root dot is fine), see ``has_empty_label()``. Dropped.
+    * ``None``: only DNS characters, including underscores (valid DNS, though
+      not valid in host names). A wire label has at most 63 bytes; the
+      collector marks a longer one malformed (protocol filter).
 
-    A name without a registered domain is checked separately by the caller.
+    A name with both problems reports ``non_dns_character``. A name without a
+    registered domain is checked separately by the caller.
     """
     if not isinstance(qname, str):
         return "empty_label"
     name = qname[:-1] if qname.endswith(".") else qname
-    if _NON_DNS_CHARACTER.search(name):
+    if dotted_label or _NON_DNS_CHARACTER.search(name):
         return "non_dns_character"
-    if not name or name.startswith(".") or ".." in name:
+    if has_empty_label(qname):
         return "empty_label"
     return None

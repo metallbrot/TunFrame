@@ -1,4 +1,5 @@
 """Peacetime and wartime evaluation (detection/evaluate.py): counts, stop reasons, name handling."""
+import base64
 import os
 import subprocess
 import sys
@@ -10,7 +11,10 @@ from detection import evaluate as ev
 from detection import report_charts
 from detection.detector_base.detector_base import Detector
 from detection.reporting import summarize_detectors
+from detection.predetector import Rules
 from tests.helpers import FlagTunnel, Never, Recorder, evt, gen, resp, wartime
+
+PREDETECTOR = Rules(mode="predetector")
 
 
 def test_tunnel_counts_are_queries_and_responses():
@@ -37,6 +41,27 @@ def test_run_peacetime_sets_peacetime_done():
     assert ev.peacetime_done.is_set()
 
 
+def test_only_the_allowlist_outlives_peacetime():
+    class SecondName(Detector):
+        def __init__(self):
+            super().__init__()
+            self.seen = set()
+
+        def detect(self, logline):
+            domain = main.get_registered_domain(logline)
+            if domain in self.seen:
+                self.alarms.add(domain)
+            self.seen.add(domain)
+
+    det = [SecondName()]
+    ev.run_peacetime(det, gen([evt('a.twice.net'), evt('b.twice.net'), evt('a.once.net')]), {'tunnel.com'})
+    ev.generate_allowlists(det, {'global.org'})
+    det[0].reset()  # what main.py does before every window
+    r = wartime(det, gen([evt('c.twice.net'), evt('b.once.net')]))[0][0]
+    assert det[0].allowlist == {'twice.net', 'global.org'}
+    assert r['fp'] == 0  # once.net was seen in peacetime, but that does not count here
+
+
 def test_wartime_domain_universe_excludes_peacetime_domains():
     det = [Never()]
     ev.run_peacetime(det, gen([evt('peace%d.net' % i) for i in range(20)]), {'tunnel.com'})
@@ -49,7 +74,8 @@ def test_wartime_domain_universe_excludes_peacetime_domains():
 
 def test_peacetime_skips_events_without_qname():
     no_qname = evt('x.org')
-    del no_qname['dns']['qname']
+    no_qname['extracted']['dns_payload'] = base64.b64encode(bytes.fromhex('123401000000000000000000')).decode()
+    del no_qname['dns']['qname']   # a message without a question
     count, _ = ev.run_peacetime([Never()], gen([no_qname, evt('ok.net')]), {'tunnel.com'})
     assert count == 1
 
@@ -120,21 +146,23 @@ def test_malformed_names_are_dropped_and_recorded_per_domain():
     assert (counts['dropped_lines'], counts['dropped_tunnel_lines'], counts['total_queries']) == (4, 1, 1)
     assert list(dropped) == ['tunnel.com', 'example.com', '(no registered domain)']
     assert dropped['example.com']['examples'] == ['a..x.example.com', 'a..y.example.com']
-    assert dropped['example.com']['reasons'] == {'empty label': 2}
+    # On the wire these names have a label that ends in the byte 0x2E, so they break both rules.
+    assert dropped['example.com']['reasons'] == {'non-DNS character': 2, 'empty label': 2}
     assert dropped['(no registered domain)']['reasons'] == {'no registered domain': 1}
 
 
 def test_non_dns_characters_alarm_for_every_detector_in_wartime():
-    """Non-ASCII, U+FFFD, control characters, spaces, collector escapes and '*' raise an alarm on the
-    registered domain and never reach detect(); allowlisted domains never alarm. Underscore names and
-    long labels reach detect(); empty labels and names without a registered domain are dropped."""
+    """Regression (rules.predetector.mode: predetector, default alarm_on): non-ASCII, U+FFFD, control
+    characters, spaces, backslashes and '*' raise an alarm on the registered domain and never reach
+    detect(); allowlisted domains never alarm. Underscore names and long labels reach detect(); names
+    without a registered domain are dropped."""
     names = ['t\u00e4.tunnel.com', 'x\ufffdy.other.org', 'c\x01d.third.net', 'a b.fourth.io', 'a\\200b.fifth.de',
-             '*.sixth.com', 'q\u00fc.allowed.com', '_dmarc.example.com', 'a' * 70 + '.example.com',
-             'a..b.example.com', 'localhost']
+             '*.sixth.com', 'q\u00fc.allowed.com', '_dmarc.example.com', 'a' * 63 + '.example.com',
+             'localhost']
     dets = [Recorder(), Recorder()]
     for d in dets:
         d.allowlist = {'allowed.com'}
-    out = wartime(dets, gen([evt(n) for n in names]), stop_when_all_detected=False)
+    out = wartime(dets, gen([evt(n) for n in names]), stop_when_all_detected=False, rules=PREDETECTOR)
     results, counts = out[0], out[5]
     flagged = {'tunnel.com', 'other.org', 'third.net', 'fourth.io', 'fifth.de', 'sixth.com'}
     for r in results:
@@ -143,13 +171,14 @@ def test_non_dns_characters_alarm_for_every_detector_in_wartime():
         assert r['tp'] == 1
         assert set(r['false_positives_list']) == flagged - {'tunnel.com'}
     for d in dets:
-        assert d.seen == ['_dmarc.example.com', 'a' * 70 + '.example.com']
+        assert d.seen == ['_dmarc.example.com', 'a' * 63 + '.example.com']
     assert counts['tunnel_queries'] == 1
     assert out[3] == {'tunnel.com'}
     dropped = counts['dropped_names']
     assert dropped['tunnel.com']['auto_alarm']
     assert dropped['tunnel.com']['reasons'] == {'non-DNS character': 1}
-    assert not dropped['example.com']['auto_alarm']
+    assert 'example.com' not in dropped
+    assert not dropped['(no registered domain)']['auto_alarm']
     assert 'allowed.com' not in results[0]['alarms_raised']
 
 
@@ -162,7 +191,7 @@ def test_peacetime_drops_non_dns_names_without_alarm():
         ev.peacetime_stop_event.set()
         while True:
             yield None
-    ev.run_peacetime([det], lines(), set())
+    ev.run_peacetime([det], lines(), set(), rules=PREDETECTOR)
     assert det.alarms == set()
     assert det.seen == ['ok.example.com']
 
@@ -207,3 +236,53 @@ def test_benign_only_window_counts_every_alarm_as_false_positive():
              'planned_configs': ['benign_only', 'cfg']}
     assert [c['name'] for c in report_charts._completed(state)] == ['cfg']
     assert report_charts._benign_window(state)['name'] == 'benign_only'
+
+
+class FlagAll(Detector):
+    """Flags every registered domain it sees."""
+
+    def detect(self, logline):
+        self.alarms.add(main.get_registered_domain(logline))
+
+
+def test_allowlist_variants_report_the_fpr_without_and_with_the_global_allowlist():
+    det = FlagAll()
+    det.allowlist = {'peace.org', 'global.org'}  # peacetime alarm plus the global allowlist
+    shadows, plan = ev.allowlist_shadows([det], {'global.org'})
+    assert len(shadows) == 2 and det.allowlist == {'peace.org', 'global.org'}
+    lines = gen([evt('a.peace.org'), evt('a.global.org'), evt('a.other.org'), evt('a.quiet.net')])
+    results = wartime([det] + shadows, lines, tunnel=set())[0]
+    main_results = results[:1]
+    ev.attach_allowlist_variants(main_results, results[1:], plan)
+    r = main_results[0]
+    # Each copy flags every domain it inspects, so the FP counts differ only by the allowlisted
+    # domains: 2 with both lists, 3 with the global list only, 4 without any.
+    assert (r['fp'], r['fp_global_allowlist'], r['fp_no_allowlist']) == (2, 3, 4)
+    assert r['fpr_no_allowlist'] == 1.0
+    assert r['allowlist_variants']['global_allowlist']['allowlist_size'] == 1
+    assert sorted(r['allowlist_variants']['no_allowlist']['false_positives_list']) == [
+        'global.org', 'other.org', 'peace.org', 'quiet.net']
+    summary = summarize_detectors(main_results)[0]
+    assert summary['fpr_global_allowlist'] == pytest.approx(0.75)
+
+
+def test_allowlist_variants_reuse_the_detector_when_the_allowlist_is_the_same():
+    det = FlagAll()
+    det.allowlist = {'global.org'}  # no peacetime alarms
+    shadows, plan = ev.allowlist_shadows([det], {'global.org'})
+    assert len(shadows) == 1 and plan == [{'no_allowlist': 0, 'global_allowlist': -1}]
+    shadows, plan = ev.allowlist_shadows([FlagAll()], set())  # nothing allowlisted at all
+    assert shadows == [] and plan == [{'no_allowlist': -1, 'global_allowlist': -1}]
+    # Other windows carry no variant keys into run.json.
+    assert 'fpr_no_allowlist' not in summarize_detectors([FlagAll().evaluate(set(), set(), 0, 0, set())])[0]
+
+
+def test_allowlist_variants_survive_a_detector_that_cannot_be_copied():
+    det = FlagAll()
+    det.allowlist = {'x.org'}
+    det.lock = __import__('threading').Lock()  # not copyable
+    shadows, plan = ev.allowlist_shadows([det], set())
+    assert shadows == [] and plan == [{'no_allowlist': None, 'global_allowlist': None}]
+    results = [det.evaluate(set(), {'x.org'}, 1, 0, set())]
+    ev.attach_allowlist_variants(results, [], plan)
+    assert results[0]['fpr_no_allowlist'] is None and results[0]['allowlist_variants']['no_allowlist'] is None

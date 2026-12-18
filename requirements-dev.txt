@@ -1,3 +1,5 @@
 # Test dependencies (python3 -m pytest)
 -r requirements.txt
 pytest
+# Builds the DNS messages of the tests (tests/helpers.py, tests/test_wire.py)
+dnspython==2.9.2

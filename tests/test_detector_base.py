@@ -1,4 +1,6 @@
 """Detector base class: confusion counts, leakage volumes, allowlist, reset, feature helpers."""
+import copy
+
 import pytest
 
 import main
@@ -6,6 +8,7 @@ from detection.detector_base.detector_base import Detector
 from detection.detector_base.feature_extraction import (get_registered_domain, get_txt_content,
                                                         normalize_tunneling_domains)
 from detection.detector_base.metrics import false_positive_rate, true_positive_rate
+from detection.predetector import RulesSuspicious
 from tests.helpers import Never, evt, resp
 
 
@@ -31,7 +34,7 @@ def test_downlink_counts_answer_record_data():
     a_and_aaaa = d.lv_down
     d.process_line(resp('abc.tunnel.com', []), True)
     d.process_line(resp('abc.tunnel.com', [{"rdatatype": "TXT", "rdata": "hello"}]), True)
-    assert (a_and_aaaa, d.lv_down - a_and_aaaa) == (20, 5)
+    assert (a_and_aaaa, d.lv_down - a_and_aaaa) == (20, 6)   # RDLENGTH: TXT "hello" with its length octet
 
 
 def test_average_process_time_is_over_detect_calls_only():
@@ -81,7 +84,7 @@ def test_alarmed_domains_skip_detect_until_reset():
     assert (d.calls, d.alarmed_lines_skipped, d.detect_calls, d.processed_lines, d.tunneling_missed) == (2, 2, 2, 4, 0)
     d.reset()
     d.process_line(evt('d.tunnel.com'), True)
-    assert (d.calls, d.alarmed_lines_skipped) == (3, 0)
+    assert (d.calls, d.alarmed_lines_skipped) == (1, 0)  # detector state starts over as well
 
 
 def test_reset_keeps_allowlist_and_clears_window_state():
@@ -93,6 +96,59 @@ def test_reset_keeps_allowlist_and_clears_window_state():
     assert d.allowlist == {'keep.com'}
     assert not d.alarms
     assert d.lv_up == 0
+
+
+class CountNames(Detector):
+    """Alarms on a registered domain with ``limit`` different names (state that could carry over)."""
+
+    def __init__(self, limit, *, unit=1):
+        super().__init__()
+        self.limit, self.unit, self.names = limit, unit, {}
+
+    def detect(self, logline):
+        domain = get_registered_domain(logline)
+        names = self.names.setdefault(domain, set())
+        names.add(logline['dns']['qname'])
+        if len(names) * self.unit >= self.limit:
+            self.alarms.add(domain)
+
+
+def _feed(detector, start, stop):
+    for i in range(start, stop):
+        detector.process_line(evt('n%d.tunnel.com' % i), True)
+
+
+def test_reset_drops_detector_state():
+    d = CountNames(5)
+    _feed(d, 0, 4)
+    d.reset()
+    _feed(d, 4, 8)
+    assert not d.alarms
+    _feed(d, 8, 9)
+    assert d.alarms == {'tunnel.com'}
+
+
+def test_clear_window_keeps_detector_state():
+    d = CountNames(5)
+    _feed(d, 0, 4)
+    d.clear_window()
+    assert d.processed_lines == 0
+    _feed(d, 4, 5)
+    assert d.alarms == {'tunnel.com'}
+
+
+def test_reset_keeps_constructor_arguments_also_in_a_copy():
+    d = CountNames(6, unit=2)
+    d.allowlist = {'keep.com'}
+    _feed(d, 0, 2)
+    shadow = copy.deepcopy(d)
+    for detector in (d, shadow):
+        detector.reset()
+        detector.reset()
+        assert (detector.limit, detector.unit, detector.names, detector.allowlist) == (6, 2, {}, {'keep.com'})
+    rules = RulesSuspicious(('some_feature',))
+    rules.reset()
+    assert rules.alarm_on == ('some_feature',)
 
 
 def test_txt_content_reads_the_collector_schema():

@@ -41,7 +41,7 @@ services:
 
   dnscollector:
     container_name: dnscollector
-    image: dmachard/dnscollector@sha256:f65dbd8d80dfe6a0d6825a76d8cdeeab589e07cf0af3c782e527bc2158413d01  # dmachard/dnscollector:latest as built 2026-11-19
+    image: dmachard/dnscollector@sha256:0e7360d38790265b7f8e0a80adb6f8798d131f2b2968c5eab7178b97dfc43937  # dmachard/dnscollector:latest (v3.3.9) as built 2026-12-08
     network_mode: service:resolver
     user: "0"
     cap_add:

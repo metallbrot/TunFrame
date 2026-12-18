@@ -3,6 +3,25 @@ global:
   trace:
     verbose: true
     log-malformed: true
+  # Every worker's input buffer, in DNS messages (default 256). The sniffers read their buffer
+  # size from here only. A worker whose buffer is full drops messages without back pressure and
+  # logs "buffer is full, N dnsmessage(s) dropped" every interval-monitor seconds (docker logs).
+  worker:
+    buffer-size: 65536
+    interval-monitor: 10
+
+# Transforms of both sniffer pipelines (TunFrame reads their output):
+#   extract     add-payload: the whole DNS message as base64 (extracted.dns_payload). Required:
+#               TunFrame stops on a line without it. restore_raw_names() in
+#               detection/detector_base/feature_extraction.py parses it (detection/wire.py) for what
+#               the collector's JSON leaves out or loses: the query name byte for byte, exact labels,
+#               numeric query types, RDATA of every type (the collector writes "-" for NULL, DNAME,
+#               DNSKEY, unknown, ...), EDNS options, the bytes per data channel.
+#   suspicious  the collector's per-line flags (suspicious.*), taken over as TunFrame's suspicious
+#               features (detection/predetector.py). The values below are the collector's defaults
+#               (pkg/config/transformers.go, v3.3.9); change the thresholds here. Every run copies
+#               this file into its run directory (collector_config.yml).
+# Both transforms are off unless enable: true is set.
 
 pipelines:
   - name: sniffer
@@ -10,27 +29,48 @@ pipelines:
       port: 53
       device: ""              # alle Interfaces
       enable-defrag-ip: true
-      chan-buffer-size: 65536
     transforms:
       filtering:
         keep-queryip-file: "/etc/dnscollector/ip_keeplist.txt"  # nur client-network IPs behalten
+      extract:
+        enable: true
+        add-payload: true
+      suspicious:
+        enable: true
+        threshold-qname-len: 100
+        threshold-packet-len: 1000
+        threshold-slow: 1.0
+        common-qtypes: ["A", "AAAA", "TXT", "CNAME", "PTR", "NAPTR", "DNSKEY", "SRV", "SOA", "NS", "MX", "DS", "HTTPS"]
+        unallowed-chars: ["\"", "==", "/", ":"]
+        threshold-max-labels: 10
+        whitelist-domains: ["\\.ip6\\.arpa"]
+        threshold-entropy: 4.0
     routing-policy:
-      forward: ["console-output", "logfile-json"]
+      forward: ["logfile-json"]
 
   - name: sniffer_replay
     afpacket-sniffer:
       port: 53
       device: replay0
       enable-defrag-ip: true
-      chan-buffer-size: 65536
-    # kein transforms/filtering hier
+    # kein filtering hier
+    transforms:
+      extract:
+        enable: true
+        add-payload: true
+      suspicious:
+        enable: true
+        threshold-qname-len: 100
+        threshold-packet-len: 1000
+        threshold-slow: 1.0
+        common-qtypes: ["A", "AAAA", "TXT", "CNAME", "PTR", "NAPTR", "DNSKEY", "SRV", "SOA", "NS", "MX", "DS", "HTTPS"]
+        unallowed-chars: ["\"", "==", "/", ":"]
+        threshold-max-labels: 10
+        whitelist-domains: ["\\.ip6\\.arpa"]
+        threshold-entropy: 4.0
     routing-policy:
-      forward: ["console-output", "logfile-json"]
+      forward: ["logfile-json"]
 
-
-  - name: "console-output"
-    stdout:
-      mode: "text"
 
   - name: "logfile-json"
     logfile:

@@ -88,3 +88,52 @@ def test_transfer_end_drains_the_log_up_to_that_moment(tmp_path):
     assert time.time() - start < 1.0
     # The window counts the tunnel payload it saw: t0..t2 are 2 bytes each.
     assert (out[5]['tunnel_up_bytes'], out[5]['tunnel_down_bytes']) == (6, 0)
+
+
+def _appender(path):
+    class Appender(Detector):
+        """Appends lines after the window's end, like ongoing benign traffic."""
+        done = False
+
+        def detect(self, logline):
+            if not self.done:
+                self.done = True
+                with open(path, 'ab') as f:
+                    for i in range(10):
+                        f.write((json.dumps(evt('late%d.org' % i)) + "\n").encode())
+    return Appender()
+
+
+def test_timer_end_drains_the_log_up_to_that_moment(tmp_path):
+    # The loop is behind: the timer has fired before it read any of the 3 lines.
+    path = write_log(tmp_path / 'log.json', [evt('t%d.tunnel.com' % i) for i in range(3)])
+    ev.wartime_stop_event.clear()
+    ev.wartime_stop_event.set()
+    out = ev.run_wartime([_appender(path)], readjson(str(path)), {'tunnel.com'}, set())
+    assert out[1] == 3  # logged before the timer: evaluated; appended later: ignored
+    assert out[5]['stop_reason'] == 'timer'
+    assert out[5]['tunnel_up_bytes'] == 6
+
+
+def test_user_stop_ends_the_window_at_once(tmp_path):
+    path = write_log(tmp_path / 'log.json', [evt('t%d.tunnel.com' % i) for i in range(3)])
+    ev.reset_wartime_stop()
+    ev.request_wartime_stop('user_skip')
+    out = ev.run_wartime([Never()], readjson(str(path)), {'tunnel.com'}, set())
+    assert out[1] == 0
+    assert out[5]['stop_reason'] == 'user_skip'
+
+
+def test_peacetime_timer_end_drains_the_log_up_to_that_moment(tmp_path):
+    path = write_log(tmp_path / 'log.json', [evt('p%d.example.com' % i) for i in range(3)])
+    ev.peacetime_stop_event.set()  # the timer fired before the loop read any line
+    count, domains = ev.run_peacetime([_appender(path)], readjson(str(path)), set())
+    assert count == 3 and domains == {'example.com'}   # the later late*.org lines are ignored
+
+
+def test_peacetime_user_stop_ends_at_once(tmp_path):
+    path = write_log(tmp_path / 'log.json', [evt('p%d.example.com' % i) for i in range(3)])
+    ev.request_peacetime_stop('user_stop')
+    assert ev.run_peacetime([Never()], readjson(str(path)), set())[0] == 0
+    ev.reset_peacetime_stop()
+    assert ev._peace_stop["reason"] is None and not ev.peacetime_stop_event.is_set()

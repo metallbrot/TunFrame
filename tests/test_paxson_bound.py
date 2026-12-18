@@ -11,6 +11,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from detection import paxson_bound as pb  # noqa: E402
+from tests.helpers import evt, resp  # noqa: E402
+from tests.test_wire import event as raw_event  # noqa: E402
 
 MS = 1_000_000
 
@@ -152,18 +154,14 @@ class Parsing(unittest.TestCase):
             pb.parse_timestamp_ns("")
 
     def test_query_from_event(self):
-        event = {"dns": {"qname": "Ab.x.com.", "qtype": "AAAA", "flags": {"qr": False}},
-                 "network": {"query-ip": "172.16.40.40"},
-                 "dnstap": {"timestamp-rfc3339ns": "2026-11-27T13:59:15.5Z"}}
+        event = evt("Ab.x.com", qtype="AAAA", ts="2026-11-27T13:59:15.5Z")
         query = pb.query_from_event(event)
         self.assertEqual((query.qname, query.qtype, query.client), ("Ab.x.com", 28, "172.16.40.40"))
         self.assertIsNone(query.cache_hit)
         self.assertEqual(pb.query_from_event(event, "ab.x.com").qname, "ab.x.com")
-        event["dns"]["qtype"] = "NOTATYPE"
-        with self.assertRaises(ValueError):
-            pb.query_from_event(event)
-        event["dns"]["flags"]["qr"] = True
-        self.assertIsNone(pb.query_from_event(event))
+        with self.assertRaises(ValueError):   # a message without a question has no query type
+            pb.query_from_event(raw_event(b"\x12\x34\x01\x00" + b"\x00" * 8, qname="-"))
+        self.assertIsNone(pb.query_from_event(resp("Ab.x.com", [])))
 
     def test_compressor_config(self):
         self.assertEqual(pb.parse_compressors(None), pb.DEFAULT_COMPRESSORS)
@@ -204,6 +202,35 @@ class Window(unittest.TestCase):
     def test_unknown_domain_is_an_error(self):
         with self.assertRaises(ValueError):
             pb.PaxsonWindow({}).add(q("a.x.com"), "x.com", 1)
+
+    def test_query_types_the_collector_cannot_name_are_exact(self):
+        # The collector writes "UNKNOWN" for types outside its table; the number comes from the raw message.
+        w = pb.PaxsonWindow({"x.com": pb.resolve_case("preserve", "replay")})
+        for qtype in ("TYPE65399", "TYPE65400"):
+            event = evt("a.x.com", qtype=qtype)
+            event["dns"]["qtype"] = "UNKNOWN"
+            self.assertEqual(pb.query_from_event(event).qtype, int(qtype[4:]))
+            w.add_event(event, "a.x.com", "x.com", 1)
+        self.assertEqual(w.finish(1)[0]["paxson_tunnel_queries"], 2)
+
+
+class DottedLabels(unittest.TestCase):
+    def test_label_with_dot_differs_from_label_boundary(self):
+        dotted = q("a.b.x.com")
+        dotted = pb.Query(dotted.timestamp_ns, dotted.client, dotted.qname, 1, labels=("a.b", "x", "com"))
+        for case in (pb.CASE_KEEP, pb.CASE_LOWER):
+            plain_name = pb.query_name("a.b.x.com", case)
+            dotted_name = pb.query_name(dotted.qname, case, dotted.labels)
+            self.assertNotEqual(plain_name, dotted_name)
+            self.assertNotIn("..", dotted_name)
+        self.assertEqual(pb.unescape_labels(pb.query_name("A.B.x.com", pb.CASE_KEEP, ("A.B", "x", "com"))),
+                         ["A.B", "x", "com"])
+        self.assertEqual(pb.unescape_labels(pb.query_name("A.B.x.com", pb.CASE_LOWER, ("A.B", "x", "com"))),
+                         ["a.b"])
+        # Never the same string as an escape_name() result.
+        for name in ("\\lab.", "lab.", "\\\\l."):
+            self.assertFalse(pb.escape_name(name).startswith(pb.LABELS_PREFIX))
+        self.assertGreater(pb.bound([dotted], pb.CASE_KEEP).I, 0)
 
 
 if __name__ == "__main__":

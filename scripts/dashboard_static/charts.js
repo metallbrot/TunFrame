@@ -111,11 +111,23 @@ const TF = (() => {
     }));
   }
 
-  function mount(el, svgText) {
+  // scroll: the chart is wider than its card (many categories); it then scrolls sideways
+  // inside a .chart-scroll box instead of squeezing its labels into each other.
+  function mount(el, svgText, scroll = false) {
     el.querySelector(":scope > svg")?.remove();
-    el.insertAdjacentHTML("beforeend", svgText);
-    return el.querySelector(":scope > svg");
+    el.querySelector(":scope > .chart-scroll")?.remove();
+    if (!scroll) {
+      el.insertAdjacentHTML("beforeend", svgText);
+      return el.querySelector(":scope > svg");
+    }
+    const box = document.createElement("div"); box.className = "chart-scroll";
+    box.insertAdjacentHTML("beforeend", svgText);
+    el.appendChild(box);
+    return box.querySelector(":scope > svg");
   }
+  // Label cut to max characters; the full text stays available as an SVG <title> (hover).
+  const cut = (s, max) => s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  const titled = (full, shown) => shown === full ? esc(shown) : `<title>${esc(full)}</title>${esc(shown)}`;
 
   function empty(el, text, height = 60) {
     legend(el, []);
@@ -152,7 +164,14 @@ const TF = (() => {
     svg += `<line x1="${pad.l}" x2="${width - pad.r}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--baseline)" stroke-width="1"/>`;
     const xTicks = Math.max(2, Math.min(6, Math.floor(pw / 110)));
     const tickXs = opts.xTickValues || Array.from({length: xTicks + 1}, (_, i) => x0 + (x1 - x0) * i / xTicks);
+    // Explicit ticks (sweep values): label only every n-th one once they would overlap.
+    let every = 1;
+    if (opts.xTickValues && tickXs.length > 1) {
+      const need = Math.max(...tickXs.map(x => String(xf(x)).length)) * 6.5 + 10, slot = pw / (tickXs.length - 1);
+      every = [1, 2, 3, 4, 5, 10, 20, 50].find(k => k * slot >= need) || 100;
+    }
     tickXs.forEach((x, i) => {
+      if (i % every) return;
       const anchor = opts.xTickValues ? "middle" : i === 0 ? "start" : i === tickXs.length - 1 ? "end" : "middle";
       svg += `<text x="${X(x)}" y="${height - 6}" text-anchor="${anchor}">${esc(xf(x))}</text>`;
     });
@@ -194,8 +213,12 @@ const TF = (() => {
     if (!groups.length) return empty(el, opts.emptyText || "No finished configuration yet");
     const names = opts.seriesNames;
     legend(el, names.map(n => ({name: n, color: opts.colorOf(n)})));
-    const width = Math.max(el.clientWidth, 260), sec = opts.sections;
-    const shown = g => g.name.length > 26 ? `${g.name.slice(0, 25)}…` : g.name;
+    const fit = Math.max(el.clientWidth, 260), sec = opts.sections;
+    // Every group keeps room for its bars and a rotated label (≥ 13 px between neighbours at
+    // -35°); with more groups than fit, the chart grows and scrolls sideways (histograms thin out instead).
+    const minGw = opts.thin ? 0 : Math.max(24, names.length * 8 + 8);
+    let width = Math.max(fit, Math.ceil(56 + groups.length * minGw));
+    const shown = g => cut(g.name, 26);
     const longest = Math.max(...groups.map(g => shown(g).length));
     // opts.thin (histograms with an ordered axis): instead of rotating, label only every
     // n-th group with its short tick label (opts.tickLabel) so the labels never overlap;
@@ -215,6 +238,8 @@ const TF = (() => {
     // Left padding so that no rotated label reaches past the left edge of the chart.
     const spill = longLabels ? Math.max(...groups.map((g, i) => shown(g).length * 5.1 - gw0 * (i + 0.5))) : 0;
     const pad = {l: Math.max(48, Math.ceil(48 + spill)), r: 8, t: 8, b: labelBand + (sec ? 18 : 0)};
+    width = Math.max(width, Math.ceil(pad.l + pad.r + groups.length * minGw));
+    const scroll = width > fit;
     const height = pad.t + (opts.plotHeight || 170) + pad.b;
     const values = groups.flatMap(g => names.map(n => g.values[n] ?? 0));
     const ticks = opts.yMax ? niceTicks(opts.yMax, 5) : niceTicks(Math.max(...values, 0) || 1, 4);
@@ -222,7 +247,7 @@ const TF = (() => {
     const pw = width - pad.l - pad.r, ph = height - pad.t - pad.b, gw = pw / groups.length;
     const bw = Math.max(2, Math.min(24, gw * 0.8 / Math.max(names.length, 1) - 2));
     const Y = v => pad.t + ph - (v / yMax) * ph;
-    let svg = `<svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" aria-label="${esc(opts.label || "")}">`;
+    let svg = `<svg viewBox="0 0 ${width} ${height}" height="${height}"${scroll ? ` width="${width}"` : ""} role="img" aria-label="${esc(opts.label || "")}">`;
     for (const t of ticks) {
       svg += `<line x1="${pad.l}" x2="${width - pad.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--grid)" stroke-width="1"/>`;
       svg += `<text x="${pad.l - 6}" y="${Y(t) + 4}" text-anchor="end">${esc(fmt(t))}</text>`;
@@ -241,16 +266,16 @@ const TF = (() => {
       });
       const label = opts.thin ? (gi % every === 0 ? tick(g) : "") : shown(g);
       if (label) svg += longLabels
-        ? `<text transform="translate(${cx},${Y(0) + 12}) rotate(-35)" text-anchor="end">${esc(label)}</text>`
-        : `<text x="${cx}" y="${Y(0) + 16}" text-anchor="middle">${esc(label)}</text>`;
+        ? `<text transform="translate(${cx},${Y(0) + 12}) rotate(-35)" text-anchor="end">${titled(g.name, label)}</text>`
+        : `<text x="${cx}" y="${Y(0) + 16}" text-anchor="middle">${titled(g.name, label)}</text>`;
     });
     for (const s of sec || []) {  // group bands: separator + label under the axis
       if (s.start > 0) { const x = pad.l + gw * s.start; svg += `<line x1="${x}" x2="${x}" y1="${pad.t}" y2="${Y(0)}" stroke="var(--baseline)" stroke-width="1" stroke-dasharray="3 3"/>`; }
       const cx = pad.l + gw * (s.start + s.count / 2), label = fitLabel(s.label, gw * s.count);
-      svg += `<text x="${cx}" y="${height - 4}" text-anchor="middle" style="font-weight:600">${esc(label)}</text>`;
+      svg += `<text x="${cx}" y="${height - 4}" text-anchor="middle" style="font-weight:600">${titled(s.label, label)}</text>`;
     }
     svg += "</svg>";
-    const node = mount(el, svg), tip = tooltip(el);
+    const node = mount(el, svg, scroll), tip = tooltip(el);
     node.querySelectorAll(".bar-hit").forEach(r => {
       r.addEventListener("pointermove", ev => {
         const h = hits[+r.dataset.h], box = el.getBoundingClientRect();
@@ -267,27 +292,36 @@ const TF = (() => {
     if (!rows.length || !cols.length) return empty(el, opts.emptyText || "No finished configuration yet");
     legend(el, []);
     const dark = isDark(), fmt = opts.fmt || (v => v.toFixed(2)), vmax = opts.max > 0 ? opts.max : 1;
-    const rowLabelW = Math.min(160, 8 + 7 * Math.max(...rows.map(r => r.length)));
-    const width = Math.max(el.clientWidth, 260), cell = Math.max(18, Math.min(96, (width - rowLabelW) / cols.length));
-    const rotate = cols.some(c => c.length * 6.5 > cell);
+    // Row labels (detectors) are cut to the label column; column labels (windows) to 26 characters.
+    const rowLabel = r => cut(r, 21), colLabel = c => cut(c, 26);
+    const rowLabelW = Math.min(160, 8 + 7 * Math.max(...rows.map(r => rowLabel(r).length)));
+    const fit = Math.max(el.clientWidth, 260), n = cols.length;
+    // Rotated (-45°) column labels lean right: room past the last column for the longest ones.
+    const spill = c => Math.max(0, ...cols.map((col, ci) => colLabel(col).length * 4.6 - (n - ci - 0.5) * c));
+    let cell = Math.max(22, Math.min(96, (fit - rowLabelW) / n));
+    const rotate = cols.some(c => colLabel(c).length * 6.5 > cell);
+    if (rotate) cell = Math.max(22, Math.min(cell, (fit - rowLabelW - spill(cell)) / n));
+    const need = Math.ceil(rowLabelW + n * cell + (rotate ? spill(cell) : 0));
+    // Many windows: the grid keeps cells of at least 22 px and scrolls sideways.
+    const scroll = need > fit + 12, width = scroll ? need : fit;
     const sec = opts.sections;
-    const top = (rotate ? Math.min(140, 10 + 6 * Math.max(...cols.map(c => Math.min(c.length, 26)))) : 20) + (sec ? 16 : 0);
+    const top = (rotate ? Math.min(140, 10 + 6 * Math.max(...cols.map(c => colLabel(c).length))) : 20) + (sec ? 16 : 0);
     const height = top + rows.length * 26 + 4;
-    let svg = `<svg viewBox="0 0 ${width} ${height}" height="${height}" role="img" aria-label="${esc(opts.label || "")}">`;
+    let svg = `<svg viewBox="0 0 ${width} ${height}" height="${height}"${scroll ? ` width="${width}"` : ""} role="img" aria-label="${esc(opts.label || "")}">`;
     cols.forEach((c, ci) => {
-      const x = rowLabelW + ci * cell + cell / 2, label = c.length > 26 ? `${c.slice(0, 25)}…` : c;
-      svg += rotate ? `<text transform="translate(${x},${top - 6}) rotate(-45)">${esc(label)}</text>`
-                    : `<text x="${x}" y="${top - 6}" text-anchor="middle">${esc(label)}</text>`;
+      const x = rowLabelW + ci * cell + cell / 2, label = colLabel(c);
+      svg += rotate ? `<text transform="translate(${x},${top - 6}) rotate(-45)">${titled(c, label)}</text>`
+                    : `<text x="${x}" y="${top - 6}" text-anchor="middle">${titled(c, label)}</text>`;
     });
     for (const s of sec || []) {  // group bands: separator + label above the columns
       if (s.start > 0) { const x = rowLabelW + s.start * cell; svg += `<line x1="${x}" x2="${x}" y1="${top - 14}" y2="${height}" stroke="var(--baseline)" stroke-width="1" stroke-dasharray="3 3"/>`; }
       const cx = rowLabelW + (s.start + s.count / 2) * cell, label = fitLabel(s.label, cell * s.count);
-      svg += `<text x="${cx}" y="10" text-anchor="middle" style="font-weight:600">${esc(label)}</text>`;
+      svg += `<text x="${cx}" y="10" text-anchor="middle" style="font-weight:600">${titled(s.label, label)}</text>`;
     }
     const cells = [];
     rows.forEach((r, ri) => {
       const y = top + ri * 26;
-      svg += `<text x="0" y="${y + 17}">${esc(r)}</text>`;
+      svg += `<text x="0" y="${y + 17}">${titled(r, rowLabel(r))}</text>`;
       cols.forEach((c, ci) => {
         const v = opts.value(r, c), x = rowLabelW + ci * cell;
         let fill = "var(--surface-2)", ink = "var(--muted)", text = "–";
@@ -302,7 +336,7 @@ const TF = (() => {
       });
     });
     svg += "</svg>";
-    const node = mount(el, svg), tip = tooltip(el);
+    const node = mount(el, svg, scroll), tip = tooltip(el);
     node.querySelectorAll(".cell").forEach(r => {
       r.addEventListener("pointermove", ev => {
         const c = cells[+r.dataset.c], box = el.getBoundingClientRect();
@@ -365,6 +399,7 @@ const TF = (() => {
     for (const it of items) {
       const row = document.createElement("div"); row.className = "hbar";
       const label = document.createElement("span"); label.className = "hbar-label"; label.textContent = it.label;
+      label.title = it.label;  // cut with an ellipsis by CSS
       if (it.note) { const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = it.note; label.appendChild(tag); }
       const val = document.createElement("span"); val.className = "mono"; val.textContent = fmt(it.value);
       const track = document.createElement("div"); track.className = "hbar-track";

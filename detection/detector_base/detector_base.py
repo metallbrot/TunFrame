@@ -6,11 +6,21 @@ import time
 import logging
 from abc import ABC, abstractmethod
 from detection.detector_base.metrics import true_positive_rate, false_positive_rate
-from detection.detector_base.feature_extraction import get_registered_domain, is_response, format_bytes, query_payload_bytes, answer_payload_bytes
+from detection.detector_base.feature_extraction import (
+    get_registered_domain, is_response, format_bytes, query_payload_bytes, response_payload_bytes, line_channels, printable,
+)
 
 
 # Get the logger configured in main.py
 logger = logging.getLogger('dns_detector')
+
+def _add_channels(totals: dict, logline: dict) -> None:
+    """Add the line's bytes per data channel to ``totals`` (``{"up": {...}, "down": {...}}``)."""
+    direction, channels = line_channels(logline)
+    side = totals[direction]
+    for channel, nbytes in channels.items():
+        side[channel] = side.get(channel, 0) + nbytes
+
 
 class Detector(ABC):
     """Base class for detectors evaluated by TunFrame.
@@ -18,46 +28,42 @@ class Detector(ABC):
     Subclasses implement ``detect()`` and add registered domains to
     ``self.alarms``. ``process_line()`` calls ``detect()`` only for domains that
     are neither allowlisted nor already flagged in the current phase.
-    Subclasses may override ``on_phase_reset()`` to clear internal state when
-    the detector is reset between windows.
+
+    ``reset()`` runs a detector's ``__init__`` again before every window, so
+    all internal state (windows, trackers, sketches) must live on the instance
+    and be set up there. Mutable module or class variables are not reset.
     """
+
+    def __new__(cls, *args, **kwargs):
+        # Remembered for reset(), which calls __init__ again with the same arguments.
+        self = super().__new__(cls)
+        self._init_args = (args, kwargs)
+        return self
 
     def __init__(self):
         self.allowlist = set()
-        self.reset(clear_allowlist=True, reset_state=False)
+        self.clear_window()
 
     @abstractmethod
     def detect(self, logline: dict):
         pass
 
-    def on_phase_reset(self):
-        """Hook for detector-specific state, called by ``reset()``.
+    def reset(self) -> None:
+        """Make the detector equal to a newly created one, except for its allowlist.
 
-        Override in a detector to clear internal state (windows, trackers,
-        sketches) that must not carry over into the next window. The default
-        does nothing.
+        ``main.py`` calls this before every window, so no window depends on
+        the traffic of peacetime or of an earlier window. Everything on the
+        instance is dropped and ``__init__`` runs again (models are reloaded).
         """
+        allowlist, init_args = self.allowlist, self._init_args
+        self.__dict__.clear()
+        self._init_args = init_args
+        args, kwargs = init_args
+        self.__init__(*args, **kwargs)
+        self.allowlist = allowlist
 
-    def reset(self, clear_allowlist: bool = False, reset_state: bool = True):
-        """Reset alarms, counters, runtime and leakage.
-
-        This is the single reset API of the base class.
-
-        * Before every DNSExfiltrator configuration, and before a benign-only
-          window that a DNSExfiltrator configuration follows directly,
-          ``main.py`` calls ``reset()``: the allowlist is kept and
-          ``on_phase_reset()`` clears detector state.
-        * After the benign-only window ``main.py`` calls
-          ``reset(reset_state=False)``: alarms and counters are cleared,
-          detector state continues.
-        * After peacetime ``generate_allowlists()`` calls
-          ``reset(clear_allowlist=True, reset_state=False)`` and then assigns
-          the new allowlist; state learned in peacetime is kept.
-
-        Args:
-            clear_allowlist: Also clear the allowlist.
-            reset_state: Call ``on_phase_reset()`` for detector-specific state.
-        """
+    def clear_window(self) -> None:
+        """Clear alarms, counters, runtime and leakage; keep allowlist and internal state."""
         self.start_time = None
         self.first_alarm_time = None
         self.total_process_time = 0.0
@@ -68,18 +74,16 @@ class Detector(ABC):
         self.tunneling_missed_responses = 0
         self.lv_up = 0
         self.lv_down = 0
+        self.lv_channels = {"up": {}, "down": {}}            # leaked bytes per data channel
+        self.allowlisted_lv_channels = {"up": {}, "down": {}}
         self.allowlisted_tunnel_lines = 0
         self.allowlisted_tunnel_queries = 0
         self.allowlisted_tunnel_responses = 0
         self.allowlisted_tunnel_lv_up = 0
         self.allowlisted_tunnel_lv_down = 0
         self.alarms = set()
-        # Domains flagged by the malformed-name rule (non-DNS characters), not by detect().
+        # Domains flagged by the predetector (rules.predetector.mode: predetector), not by detect().
         self.rule_alarms = set()
-        if clear_allowlist:
-            self.allowlist = set()
-        if reset_state:
-            self.on_phase_reset()
 
     def process_line(self, logline: dict, istunnel: bool):
         if self.start_time is None:
@@ -97,10 +101,11 @@ class Detector(ABC):
                 self.allowlisted_tunnel_lines += 1
                 if is_response(logline):
                     self.allowlisted_tunnel_responses += 1
-                    self.allowlisted_tunnel_lv_down += answer_payload_bytes(logline)
+                    self.allowlisted_tunnel_lv_down += response_payload_bytes(logline)
                 else:
                     self.allowlisted_tunnel_queries += 1
                     self.allowlisted_tunnel_lv_up += query_payload_bytes(logline)
+                _add_channels(self.allowlisted_lv_channels, logline)
         elif domain in self.alarms:
             # Already flagged in this phase (alarms are cleared at every window
             # start): the decision for this domain is final, so its further lines
@@ -115,26 +120,29 @@ class Detector(ABC):
             if istunnel and domain not in self.alarms:
                 if is_response(logline):
                     self.tunneling_missed_responses += 1
-                    # Downlink leakage: RDATA volume of the answer records.
-                    self.lv_down += answer_payload_bytes(logline)
+                    # Downlink leakage: RDATA volume of the response's records.
+                    self.lv_down += response_payload_bytes(logline)
                 else:
                     self.tunneling_missed += 1
                     # Uplink leakage: full encoded payload of the query name.
                     self.lv_up += query_payload_bytes(logline)
+                _add_channels(self.lv_channels, logline)
             self.total_process_time += timediff
 
         self.processed_lines += 1
 
         if len(self.alarms) > alarm_count_pre:
             color = "\033[92m" if istunnel else "\033[91m"
-            logger.info(f"\n{self.__class__.__name__}: Added {color}{domain}\033[0m to alarms")
+            logger.info(f"\n{self.__class__.__name__}: Added {color}{printable(domain)}\033[0m to alarms")
 
     def flag_malformed(self, domain: str) -> bool:
-        """Alarm on ``domain`` because one of its query names has non-DNS characters.
+        """Alarm on ``domain`` because the predetector flagged one of its lines.
 
-        The malformed-name rule of the wartime loop (``run_wartime``): such
-        lines never reach ``detect()``, but every detector counts as having
-        flagged their registered domain. Allowlisted domains never alarm.
+        ``rules.predetector.mode: predetector`` in the wartime loop
+        (``run_wartime``): a line with a feature from ``alarm_on`` (by default
+        a query name with non-DNS characters) never reaches ``detect()``, but
+        every detector counts as having flagged its registered domain.
+        Allowlisted domains never alarm.
 
         Returns:
             bool: True if the domain was newly flagged.
@@ -252,7 +260,7 @@ class Detector(ABC):
             "false_negatives_list": list(fn),
             "tunneling_domains": list(tunneling_domains),
             "unique_allowlist": list(self.allowlist - global_allowlist),
-            # Alarms raised by the malformed-name rule instead of detect() (part of alarms_raised).
+            # Alarms raised by the predetector instead of detect() (part of alarms_raised).
             "rule_alarms": sorted(self.rule_alarms - self.allowlist),
             "rule_alarm_count": len(self.rule_alarms - self.allowlist),
             # Performance metrics
@@ -276,6 +284,10 @@ class Detector(ABC):
             "allowlisted_tunnel_responses": self.allowlisted_tunnel_responses,
             "allowlisted_tunnel_up_bytes": self.allowlisted_tunnel_lv_up,
             "allowlisted_tunnel_down_bytes": self.allowlisted_tunnel_lv_down,
+            "traffic_volume_up_bytes_by_channel": dict(self.lv_channels["up"]),
+            "traffic_volume_down_bytes_by_channel": dict(self.lv_channels["down"]),
+            "allowlisted_tunnel_up_bytes_by_channel": dict(self.allowlisted_lv_channels["up"]),
+            "allowlisted_tunnel_down_bytes_by_channel": dict(self.allowlisted_lv_channels["down"]),
             "estimated_real_traffic_up_bytes": self.lv_up / expansion_factor,
             "expansion_factor": expansion_factor,
             

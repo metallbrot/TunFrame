@@ -19,14 +19,20 @@ def wartime_phase(source):
     return source[source.index("def run_wartime_phase("):]
 
 
-def test_detectors_are_reset_at_every_configuration(source):
-    assert "detector.reset()" in source
+def test_single_windows_reset_the_detectors_before_they_start(wartime_phase):
+    window = wartime_phase[wartime_phase.index("def run_single_window("):]
+    reset = window.index("detector.reset()")
+    assert reset < window.index("log_end_offset(LOGFILE)")
+    assert reset < window.index("PhaseTimer(")
+    assert reset < window.index("allowlist_shadows(")
 
 
-def test_detectors_are_reset_before_each_tunnel_replay_window(wartime_phase):
-    loop = wartime_phase[wartime_phase.index('for replay_idx, replay in enumerate(replays)'):
-                         wartime_phase.index('run_single_window(replay["name"]')]
-    assert 'detector.reset()' in loop
+def test_detectors_are_reset_before_each_configuration_starts(wartime_phase):
+    loop = wartime_phase[wartime_phase.index("for config_idx, config in enumerate(dnsexfil_configs):"):]
+    reset = loop.index("detector.reset()")
+    assert reset < loop.index("if flush_tunnel_cache(domains):")
+    assert reset < loop.index("PhaseTimer(")
+    assert reset < loop.index('"mono", "/app/DNSExfiltrator.exe"')
 
 
 def test_peacetime_replay_only_with_a_peacetime_phase(source):
