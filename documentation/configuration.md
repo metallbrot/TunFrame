@@ -81,7 +81,7 @@ traffic:
         name: "dnscat2"
 ```
 
-Each tunneling domain must be a registered domain (eTLD+1 per the ICANN section of the Public Suffix List; private suffixes such as `duckdns.org` do not count), e.g. `example.co.uk`, not `tunnel.example.co.uk`.
+Each tunneling domain must be a registered domain (eTLD+1 per the ICANN section of the Public Suffix List; private suffixes such as `duckdns.org` do not count), e.g. `example.co.uk`, not `tunnel.example.co.uk`. A reverse DNS domain is its zone, at most a /24 or /48, e.g. `2.0.192.in-addr.arpa` (see [Detectors](detectors.md#log-lines)).
 
 ### Replay speed
 
@@ -165,7 +165,7 @@ The run aborts before any container starts when
 - a renamed key is set: `timing.duration` (use `timing.wartime_duration`), `detector.names` (use `detectors.active`),
 - a `timing` value is not a duration (or, for the window lengths, `until_finished`): e.g. `nan`, `inf`, a negative value, more than 30 days, less than 1 second, non-ASCII digits or a repeated unit (`5h 5h`); a window length is 0, `timing.wartime_duration` is `until_finished` with no tunnel replay and no DNSExfiltrator (nothing could finish), or `timing.dnsexfiltrator_duration` is `until_finished` together with `dnsexfiltrator.stop_on_transfer_complete: false`,
 - `traffic.tunnel.replay` is set without `traffic.tunnel.tunneling_domains` (single `pcap`) or an entry of `traffic.tunnel.pcaps` lacks `pcap` or `tunneling_domains`, both forms are used at once, an entry has an unknown key, two replays get the same window name, or a tunneling domain is not a registered domain,
-- a DNSExfiltrator configuration has no domains or a domain that is not a registered domain,
+- a DNSExfiltrator configuration has no domains, a domain that is not a registered domain, or a domain under `.arpa` (the server cannot serve reverse zones),
 - a DNSExfiltrator block uses an unknown parameter, a sweep an unknown `parameter`, or a `domain_count` outside 1 to the size of its domain list,
 - a sweep has a key other than `name`, `parameter`, `values` and `domains`, or no non-empty `values` list,
 - two DNSExfiltrator configurations get the same name (e.g. a profile named `baseline`, or two sweeps that produce the same `<name>_<parameter>_<value>`),

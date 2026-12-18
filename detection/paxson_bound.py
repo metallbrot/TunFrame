@@ -422,7 +422,12 @@ def escape_name(name: str) -> str:
 
 
 def _case_labels(labels: list, case: str) -> list:
-    """The wire labels that enter the name stream in ``case`` mode (all, or those left of the eTLD+1)."""
+    """The wire labels that enter the name stream in ``case`` mode (all, or those left of the registered domain).
+
+    A dotted label can straddle the registered domain. Under a reverse zone
+    (``5.2|0|192|in-addr|arpa``) all labels are then kept, so that the bytes
+    left of the zone, which ``tunframe.name_payload`` counts, enter the bound.
+    """
     if case == CASE_KEEP:
         return labels
     if case != CASE_LOWER:
@@ -430,7 +435,8 @@ def _case_labels(labels: list, case: str) -> list:
     registered = registered_domain(".".join(labels))
     keep = len(labels)
     if registered:
-        keep = next((k for k in range(len(labels)) if len(".".join(labels[k:])) == len(registered)), 0)
+        straddling = len(labels) if registered.endswith((".in-addr.arpa", ".ip6.arpa")) else 0
+        keep = next((k for k in range(len(labels)) if len(".".join(labels[k:])) == len(registered)), straddling)
     return [ascii_lower(label) for label in labels[:keep]]
 
 

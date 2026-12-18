@@ -97,6 +97,12 @@ def test_empty_or_non_registered_dnsexfiltrator_domains_rejected(domains):
         main.validate_dnsexfil_domains([{'name': 'a', 'domains': domains}])
 
 
+@pytest.mark.parametrize('domain', ['2.0.192.in-addr.arpa', '192.IN-ADDR.ARPA.', '1.0.ip6.arpa', 'tunnel.home.arpa'])
+def test_dnsexfiltrator_domains_under_arpa_rejected(domain):
+    with pytest.raises(ValueError, match='a: .*under .arpa'):
+        main.validate_dnsexfil_domains([{'name': 'a', 'domains': ['tunnel.com', domain]}])
+
+
 def test_expansion_factor_follows_the_encoding():
     assert main.config_expansion_factor({'encoding': 'base32map'}) == 4.8
 

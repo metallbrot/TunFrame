@@ -60,7 +60,7 @@ The suite runs without Docker. Run it after every change to `main.py`, `detectio
 | `test_docker_commands.py` | Container commands and the generated BIND configuration (Docker is mocked) |
 | `test_exfil_volume.py` | DNSExfiltrator net volume, ULV/DLV shares, Paxson bound per window |
 | `test_paxson_bound.py` | The Paxson bound itself (`detection/paxson_bound.py`) |
-| `test_wire.py` | Raw DNS message parser (`detection/wire.py`) on packets built with dnspython (EDNS, NULL, TXT, unknown types, SVCB, compression, truncation, dotted labels), names and types restored from it, eTLD+1 without URL parsing |
+| `test_wire.py` | Raw DNS message parser (`detection/wire.py`) on packets built with dnspython (EDNS, NULL, TXT, unknown types, SVCB, compression, truncation, dotted labels), names and types restored from it, eTLD+1 without URL parsing, reverse DNS zones (/24, /48) |
 | `test_data_channels.py` | Bytes per data channel and the downlink (C2) Paxson bound per window and detector |
 | `test_capture.py` | Merging the per-interface traffic captures (`detection/capture.py`) |
 | `test_run_report.py` | Run directory, `run.json`, `run.log`, charts, `report.html`, metrics, dashboard controls |
@@ -91,7 +91,7 @@ Both are self-contained Python re-implementations of the client and server logic
 
 ## Dependencies
 
-`tldextract` is pinned in both `requirements.txt` and `docker/dnsexfiltrator-server/requirements.txt`: the Public Suffix List snapshot bundled with that version defines the registered domains (eTLD+1) used for ground truth, allowlists, alarms and the server's domain check. Change both pins together.
+`tldextract` is pinned in both `requirements.txt` and `docker/dnsexfiltrator-server/requirements.txt`: the Public Suffix List snapshot bundled with that version defines the registered domains (eTLD+1) used for ground truth, allowlists, alarms and the server's domain check. Change both pins together. The [reverse-zone rule](detectors.md#log-lines) on top of it exists only in `split_name()`.
 
 The BIND and DNS-collector images in `docker/docker-compose.yml` are pinned by digest, so every run uses the same resolver and collector versions (the git commit in `run_info` identifies them). To update, pull the new image, take its digest from `docker image inspect --format '{{index .RepoDigests 0}}' <image>`, replace it in the compose file and rerun a short experiment.
 

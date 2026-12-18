@@ -1587,8 +1587,11 @@ def validate_dnsexfil_domains(configs: list) -> list:
         list: Every domain used by a configuration, normalised, in first-use order.
 
     Raises:
-        ValueError: If a config has no domains or a domain is not a registered
-            domain (eTLD+1).
+        ValueError: If a config has no domains, a domain is not a registered
+            domain (eTLD+1), or a domain is under ``.arpa``: the server finds
+            the domain of a query with the Public Suffix List alone, so it
+            would ignore every query for a reverse zone such as
+            ``2.0.192.in-addr.arpa``.
     """
     routed, problems = [], []
     for config in configs:
@@ -1600,6 +1603,10 @@ def validate_dnsexfil_domains(configs: list) -> list:
             continue
         if not domains:
             problems.append(f"{name}: no domains configured")
+        arpa = [d for d in domains if d.endswith(".arpa")]
+        if arpa:
+            problems.append(f"{name}: {', '.join(arpa)}: the DNSExfiltrator server does not support domains "
+                            f"under .arpa (reverse DNS); use a forward domain such as tunnel.com")
         routed.extend(d for d in domains if d not in routed)
     if problems:
         raise ValueError("Invalid DNSExfiltrator domains:\n  " + "\n  ".join(problems))
