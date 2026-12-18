@@ -6,7 +6,8 @@ const pct = v => `${v.toFixed(1)} %`, pct0 = v => `${v.toFixed(0)} %`;
 // fmt: tables and tooltips; cell: heatmap cells; axis: y axis. lower: lower is better.
 // Net leak: bytes that left before the detector's alarm, one variable for every window: decoded
 // file bytes in DNSExfiltrator windows, the Paxson bound in tunnel replays. ULV %: the net leak over
-// the whole transfer (file size, or the window's Paxson bound). DLV %: the raw downlink share.
+// the whole transfer (file size, or the window's Paxson bound). DLV: the raw downlink bytes
+// (response RDATA) before the alarm; DLV %: their share of the window's.
 // Net leak down: the downlink (C2) Paxson bound of the responses before the alarm; Paxson DLV %: its share.
 // Paxson leak / Paxson ULV %: the bound itself, shown separately only in the per-window views.
 const METRICS = [
@@ -18,6 +19,7 @@ const METRICS = [
   {key: "paxson_up_bytes", label: "Paxson leak", lower: true, fmt: TF.fmtBytes, cell: TF.fmtBytes, axis: TF.fmtBytes},
   {key: "net_down_bytes", label: "Net leak down", lower: true, fmt: TF.fmtBytes, cell: TF.fmtBytes, axis: TF.fmtBytes},
   {key: "traffic_volume_up_bytes", label: "Leak up", lower: true, fmt: TF.fmtBytes, cell: TF.fmtBytes, axis: TF.fmtBytes},
+  {key: "traffic_volume_down_bytes", label: "DLV", lower: true, fmt: TF.fmtBytes, cell: TF.fmtBytes, axis: TF.fmtBytes},
   {key: "runtime", label: "Runtime", lower: true, fmt: v => `${v.toFixed(1)} s`, cell: v => `${v.toFixed(1)}s`},
   // Leaked shares: secondary to the absolute volumes above, kept at the end.
   {key: "ulv_percent", label: "ULV %", max: 100, lower: true, fmt: pct, cell: v => `${v.toFixed(0)}%`, axis: pct0},
@@ -44,13 +46,15 @@ const BENIGN_COLUMNS = [
 ];
 // Configuration ranking columns: each finished tunnel configuration over all detectors.
 // evasive: the sort direction that puts the most evasive configuration first (first click).
-// Net leak and the leaked shares (ULV %, DLV %) first. meter: true scales to the column maximum.
+// Net leak, ULV % and the downlink (DLV, DLV %) first. meter: true scales to the column maximum.
 const CONFIG_COLUMNS = [
   {key: "mean_net", label: "Mean net leak", fmt: v => TF.fmtBytes(v), evasive: "desc", meter: true,
    title: "bytes that left before the alarm, mean over the detectors: decoded file bytes (DNSExfiltrator) or the Paxson bound (tunnel replay)"},
   {key: "mean_ulv", label: "Mean ULV %", fmt: pct, evasive: "desc",
    title: "share of the transfer that left before the alarm (file, or the window's Paxson bound), mean over the detectors"},
   {key: "min_ulv", label: "Min ULV %", fmt: pct, evasive: "desc", title: "share that left even before the best detector's alarm"},
+  {key: "mean_dlv_bytes", label: "Mean DLV", fmt: v => TF.fmtBytes(v), evasive: "desc",
+   title: "response RDATA bytes of the tunnel before the alarm, mean over the detectors"},
   {key: "mean_dlv", label: "Mean DLV %", fmt: pct, evasive: "desc",
    title: "share of the window's tunnel response RDATA bytes before the alarm, mean over the detectors"},
   {key: "min_dlv", label: "Min DLV %", fmt: pct, evasive: "desc", title: "downlink share that passed even before the best detector's alarm"},
@@ -80,13 +84,14 @@ const PAXSON_COLUMNS = [
    title: "DNSExfiltrator windows: Paxson bound of the window over the file bytes that crossed the tunnel (≥ 1 if the bound is correct)"},
 ];
 
-// Detector ranking columns: F1 and the leak (net leak, ULV %, DLV %) first.
+// Detector ranking columns: F1 and the leak (net leak, ULV %, DLV, DLV %) first.
 const RANK_COLUMNS = [
   {key: "f1", label: "Mean F1", fmt: v => v.toFixed(3), meter: 1},
   {key: "net_up_bytes", label: "Net leak", fmt: TF.fmtBytes, lower: true,
    title: "bytes that left before the alarm: decoded file bytes (DNSExfiltrator) or the Paxson bound (tunnel replay)"},
   {key: "ulv_percent", label: "ULV %", fmt: pct, lower: true, meter: 100,
    title: "net leak over the whole transfer of the window (file size, or the window's Paxson bound); a missed tunnel is 100 %"},
+  {key: "traffic_volume_down_bytes", label: "DLV", fmt: TF.fmtBytes, lower: true, title: "response RDATA bytes of the tunnel before the alarm"},
   {key: "dlv_percent", label: "DLV %", fmt: pct, lower: true, meter: 100,
    title: "share of the tunnel's response RDATA bytes before the alarm; a missed tunnel is 100 %"},
   {key: "traffic_volume_up_bytes", label: "Leak up (raw)", fmt: TF.fmtBytes, lower: true,
@@ -592,10 +597,10 @@ function renderWartimeRanking() {
     + kpi("Mean recall", show(mean(det, "recall"), v => v.toFixed(3)))
     + kpi("Mean FPR", show(mean(det, "fpr"), v => v.toPrecision(3)))
     + kpi("Mean net leak · ULV %", `${show(mean(det, "net_up_bytes"), TF.fmtBytes)} · ${show(mean(det, "ulv_percent"), pct)}`)
-    + kpi("Mean DLV %", show(mean(det, "dlv_percent"), pct))
+    + kpi("Mean DLV · DLV %", `${show(mean(det, "traffic_volume_down_bytes"), TF.fmtBytes)} · ${show(mean(det, "dlv_percent"), pct)}`)
     + kpi("Detected", `${detected(det)} / ${configs.length}`)
     + kpi("Time per line", show(mean(det, "avg_process_time_ms"), v => `${v.toPrecision(2)} ms`));
-  const PRF = ["Precision", "Recall", "F1"], LEAK = ["Net leak", "Leak up (raw)"];
+  const PRF = ["Precision", "Recall", "F1"], LEAK = ["Net leak", "Leak up (raw)", "DLV"];
   TF.bars($("chart-det-prf"), {
     label: `Precision, recall and F1 of ${det}`, yMax: 1, yFmt: v => v.toFixed(1), seriesNames: PRF, sections,
     colorOf: n => TF.series(PRF.indexOf(n)),
@@ -613,19 +618,19 @@ function renderWartimeRanking() {
     label: `Bytes leaked before the alarm of ${det}`, yFmt: TF.fmtBytes, seriesNames: LEAK, sections,
     colorOf: n => TF.series(LEAK.indexOf(n)),
     groups: configs.map(c => ({name: c.name, values: {"Net leak": valueOf(c, det, "net_up_bytes"),
-      "Leak up (raw)": valueOf(c, det, "traffic_volume_up_bytes")}})),
+      "Leak up (raw)": valueOf(c, det, "traffic_volume_up_bytes"), "DLV": valueOf(c, det, "traffic_volume_down_bytes")}})),
   });
-  const cols = ["f1", "precision", "recall", "fpr", "tp", "fp", "fn", "tn", "paxson_up_bytes", "net_up_bytes", "traffic_volume_up_bytes", "runtime", "ulv_percent", "paxson_ulv_percent", "dlv_percent", "net_down_bytes", "paxson_dlv_percent"];
+  const cols = ["f1", "precision", "recall", "fpr", "tp", "fp", "fn", "tn", "paxson_up_bytes", "net_up_bytes", "traffic_volume_up_bytes", "runtime", "ulv_percent", "paxson_ulv_percent", "traffic_volume_down_bytes", "dlv_percent", "net_down_bytes", "paxson_dlv_percent"];
   const fmts = {precision: v => v.toFixed(3), recall: v => v.toFixed(3), f1: v => v.toFixed(3), fpr: v => v.toPrecision(3),
-                ulv_percent: pct, dlv_percent: pct, net_up_bytes: TF.fmtBytes, traffic_volume_up_bytes: TF.fmtBytes, paxson_ulv_percent: pct, paxson_up_bytes: TF.fmtBytes,
+                ulv_percent: pct, dlv_percent: pct, net_up_bytes: TF.fmtBytes, traffic_volume_up_bytes: TF.fmtBytes, traffic_volume_down_bytes: TF.fmtBytes, paxson_ulv_percent: pct, paxson_up_bytes: TF.fmtBytes,
                 net_down_bytes: TF.fmtBytes, paxson_dlv_percent: pct, runtime: v => `${v.toFixed(1)} s`};
   const groupOf = new Map((run.config_groups || []).map(g => [g.name, g.group]));
   let last = null;
   $("det-table").innerHTML = `<tr><th>Configuration</th><th>F1</th><th>Precision</th><th>Recall</th><th>FPR</th>
       <th>TP</th><th>FP</th><th>FN</th><th>TN</th><th>Paxson leak</th><th>Net leak</th><th>Leak up (raw)</th><th>Runtime</th>
-      <th>ULV %</th><th>Paxson ULV %</th><th>DLV %</th><th>Net leak down</th><th>Paxson DLV %</th></tr>`
+      <th>ULV %</th><th>Paxson ULV %</th><th>DLV</th><th>DLV %</th><th>Net leak down</th><th>Paxson DLV %</th></tr>`
     + configs.map(c => {
-      const g = groupOf.get(c.name), head = sections && g !== last ? `<tr class="group-row"><td class="l" colspan="18">${TF.esc(g || "")}</td></tr>` : "";
+      const g = groupOf.get(c.name), head = sections && g !== last ? `<tr class="group-row"><td class="l" colspan="19">${TF.esc(g || "")}</td></tr>` : "";
       last = g;
       return head + `<tr><td>${TF.esc(c.name)}</td>${cols.map(k => `<td>${show(valueOf(c, det, k), fmts[k] || String)}</td>`).join("")}</tr>`;
     }).join("");
@@ -637,7 +642,7 @@ function renderWartimeRanking() {
 // The x axis fits the data instead of [0, 1].
 function renderTradeoff() {
   const run = state.run, {configs} = finishedConfigs(run), {y, mode} = state.tradeoff;
-  const yName = {net_up_bytes: "Net leak", ulv_percent: "ULV %", dlv_percent: "DLV %"}[y] || y;
+  const yName = {net_up_bytes: "Net leak", ulv_percent: "ULV %", traffic_volume_down_bytes: "DLV", dlv_percent: "DLV %"}[y] || y;
   const share = y.endsWith("_percent");
   const fmtX = v => v === 0 ? "0" : v.toPrecision(2);
   const points = d => mode === "means"
@@ -855,7 +860,7 @@ function renderTunnelCards() {
 }
 
 // Configuration ranking: which finished tunnel configuration exfiltrated the most data
-// across all detectors (mean and minimum ULV % and DLV %, net leak, how many detectors caught it).
+// across all detectors (mean and minimum ULV % and DLV %, net leak, DLV, how many detectors caught it).
 function renderConfigRanking() {
   const run = state.run, {configs} = finishedConfigs(run), dets = detectors(run);
   if (!configs.length) { $("config-rank").innerHTML = '<tr><td class="muted">No finished configuration yet</td></tr>'; return; }
@@ -867,7 +872,7 @@ function renderConfigRanking() {
     const ran = c.detectors.length;
     return {name: c.name, entry: c, group: groupOf.get(c.name),
             mean_ulv: mean(ulv), min_ulv: ulv.length ? Math.min(...ulv) : null,
-            mean_dlv: mean(dlv), min_dlv: dlv.length ? Math.min(...dlv) : null, mean_net: mean(vals("net_up_bytes")),
+            mean_dlv_bytes: mean(vals("traffic_volume_down_bytes")), mean_dlv: mean(dlv), min_dlv: dlv.length ? Math.min(...dlv) : null, mean_net: mean(vals("net_up_bytes")),
             paxson: stats.paxson_bound_bytes ?? null,
             rate: stats.exfil_rate_bytes_per_s ?? null,
             file: stats.exfil_file_bytes ?? stats.exfil_file_bytes_server ?? null,
@@ -977,6 +982,7 @@ const COMPARE_METRICS = [
   {key: "f1", label: "F1", better: "higher", fmt: v => v.toFixed(3), axis: v => v.toFixed(1), max: 1},
   {key: "net_up_bytes", label: "Net leak", better: "lower", fmt: TF.fmtBytes},
   {key: "ulv_percent", label: "ULV %", better: "lower", fmt: pct, axis: pct0, max: 100},
+  {key: "traffic_volume_down_bytes", label: "DLV", better: "lower", fmt: TF.fmtBytes},
   {key: "dlv_percent", label: "DLV %", better: "lower", fmt: pct, axis: pct0, max: 100},
   {key: "precision", label: "Precision", better: "higher", fmt: v => v.toFixed(3), axis: v => v.toFixed(1), max: 1},
   {key: "recall", label: "Recall", better: "higher", fmt: v => v.toFixed(3), axis: v => v.toFixed(1), max: 1},
