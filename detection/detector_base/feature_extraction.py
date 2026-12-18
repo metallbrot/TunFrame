@@ -62,6 +62,10 @@ def restore_raw_names(event: Dict) -> Dict:
     told apart in that string, so the event then gets ``tunframe.dotted_label``
     and ``tunframe.qname_labels`` (the labels).
 
+    The records of a response get the same treatment: ``name`` and ``rdata`` in
+    ``dns.resource-records`` (``an``, ``ns``, ``ar``) are replaced by the bytes
+    on the wire, see ``_restore_records()``.
+
     Set on the event (``tunframe``): ``qtype_num``, ``qclass_num`` (numbers,
     also for types the collector calls ``UNKNOWN``), ``name_payload`` (bytes of
     the labels left of the registered domain), ``channels`` (``{"up": {...}}``
@@ -94,8 +98,8 @@ def restore_raw_names(event: Dict) -> Dict:
         tunframe["wire_error"] = "shorter than a DNS header"
         tunframe["name_payload"] = 0
         qr = json_safe_get(event, "dns.flags.qr") is True
-        tunframe["channels"] = {"down": {"answer": 0, "authority": 0, "additional": 0, "edns": 0}} if qr \
-            else {"up": {"name": 0, "edns": 0, "records": 0}}
+        tunframe["channels"] = {"down": {"answer": 0, "authority": 0, "additional": 0, "edns": 0, "rest": 0}} if qr \
+            else {"up": {"name": 0, "edns": 0, "records": 0, "rest": 0}}
         return event
     if msg.error:
         tunframe["wire_error"] = msg.error
@@ -112,7 +116,38 @@ def restore_raw_names(event: Dict) -> Dict:
         name_payload = _label_payload(labels)
     tunframe["name_payload"] = name_payload
     tunframe["channels"] = {"down" if msg.qr else "up": wire.channel_bytes(msg, name_payload)}
+    _restore_records(dns, payload, msg)
     return event
+
+
+# Section keys of the collector's ``dns.resource-records`` and the sections of the raw message.
+_RECORD_SECTIONS = (("an", "answer"), ("ns", "authority"), ("ar", "additional"))
+
+
+def _collector_records(dns: Dict, section: str) -> list:
+    """The collector's records of one section (``an``, ``ns``, ``ar``), ``[]`` if there are none."""
+    sections = dns.get("resource-records")
+    records = sections.get(section) if isinstance(sections, dict) else None
+    return records if isinstance(records, list) else []
+
+
+def _restore_records(dns: Dict, payload: bytes, msg) -> None:
+    """Replace ``name`` and ``rdata`` of the collector's records by the bytes on the wire.
+
+    One Latin-1 character per byte, in the collector's format (``wire.rdata_text()``):
+    bytes that are not UTF-8 are no longer U+FFFD, and types the collector
+    writes as ``"-"`` (NULL, unknown, ...) carry their raw RDATA. A, AAAA, SOA,
+    SVCB and HTTPS keep the collector's text. Both lists have the same order;
+    in a message that breaks off only the records present in both are replaced.
+    """
+    for key, section in _RECORD_SECTIONS:
+        for record, rr in zip(_collector_records(dns, key), getattr(msg, section)):
+            if not isinstance(record, dict):
+                continue
+            record["name"] = wire.name_text(rr.owner)
+            text = wire.rdata_text(payload, rr)
+            if text is not None:
+                record["rdata"] = text
 
 
 def _restored(event: Dict) -> Dict:
@@ -333,12 +368,21 @@ def apply_subdomain_case(name: str, case: str) -> str:
 
 
 def apply_subdomain_case_to_event(event: Dict, case: str) -> None:
-    """Rewrite the event's ``dns.qname`` in place, see ``apply_subdomain_case()``."""
+    """Rewrite the event's ``dns.qname`` and the owner names of its records in place.
+
+    See ``apply_subdomain_case()``. The 0x20 pattern comes from the name, so a
+    record owned by the query name keeps matching it. RDATA is not changed.
+    """
     if case == "preserve":
         return
     dns = event.get("dns") if isinstance(event, dict) else None
     if isinstance(dns, dict) and isinstance(dns.get("qname"), str):
         dns["qname"] = apply_subdomain_case(dns["qname"], case)
+    if isinstance(dns, dict):
+        for key, _ in _RECORD_SECTIONS:
+            for record in _collector_records(dns, key):
+                if isinstance(record, dict) and isinstance(record.get("name"), str):
+                    record["name"] = apply_subdomain_case(record["name"], case)
 
 
 def normalize_tunneling_domains(domains) -> list:
@@ -637,7 +681,10 @@ def extract_query_ip(event: Dict) -> str:
     return json_safe_get(event, 'network.query-ip')
 
 def get_txt_content(logline: dict) -> list:
-    """Extract TXT record data from a DNS response."""
+    """TXT record data of a response, one item per record (its strings concatenated).
+
+    One character per byte on the wire (``restore_raw_names()``).
+    """
     txt_records = []
     for rr in json_safe_get(logline, "dns.resource-records.an", []) or []:
         if not isinstance(rr, dict) or str(rr.get("rdatatype", "")).upper() != "TXT":

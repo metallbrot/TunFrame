@@ -286,7 +286,8 @@ def hop_record(msg, records: bool) -> bytes:
     size u16, extended RCODE/version/DO/Z as u32, RDLENGTH u16 and the options
     as sent); with ``records`` (queries) also every non-OPT record: count u16,
     then per record its section (u8), its owner name uncompressed and
-    ``_record_bytes()``. Prefixed with its own length (u32).
+    ``_record_bytes()``; last the bytes outside every complete question and
+    record (``WireMessage.rest``, usually none). Prefixed with its own length (u32).
     """
     out = msg.id.to_bytes(2, "big") + msg.flags.to_bytes(2, "big")
     if msg.opt is None:
@@ -294,13 +295,13 @@ def hop_record(msg, records: bool) -> bytes:
     else:
         o = msg.opt
         ttl = (o.ext_rcode << 24) | (o.version << 16) | (int(o.do) << 15) | o.z
-        options = b"".join(code.to_bytes(2, "big") + len(data).to_bytes(2, "big") + data for code, data in o.options)
-        out += b"\x01" + o.udp_size.to_bytes(2, "big") + ttl.to_bytes(4, "big") + len(options).to_bytes(2, "big") + options
+        out += b"\x01" + o.udp_size.to_bytes(2, "big") + ttl.to_bytes(4, "big") + o.rdlength.to_bytes(2, "big") + o.rdata
     if records:
         rrs = list(msg.records())
         out += len(rrs).to_bytes(2, "big")
         for section, rr in rrs:
             out += _SECTIONS[section] + _wire_name(rr.owner) + _record_bytes(rr)
+    out += msg.rest
     return len(out).to_bytes(4, "big") + out
 
 

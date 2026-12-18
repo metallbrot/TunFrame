@@ -17,17 +17,20 @@ def _ts(i):
     return f"2026-12-14T10:00:{i:02d}.000000000Z"
 
 
-def _window(n=10, rdata=300):
-    """A replay window: n queries with an EDNS padding option, each answered by one NULL record."""
+def _window(n=10, rdata=300, trailing=0):
+    """A replay window: n queries with an EDNS padding option, each answered by one NULL record.
+
+    ``trailing`` random bytes follow the last record of every message.
+    """
     rng = random.Random(4)
     lines = []
     for i in range(n):
         q = query(f"x{i}.tunnel.com", "NULL", use_edns=0, options=[dns.edns.GenericOption(12, b"\x00" * 6)])
         q.id = rng.randrange(1 << 16)
-        e = event(q, qtype="NULL")
+        e = event(q.to_wire() + os.urandom(trailing), qtype="NULL")
         e["dnstap"]["timestamp-rfc3339ns"] = _ts(2 * i)
-        r = response(query(f"x{i}.tunnel.com", "NULL"), generic(f"x{i}.tunnel.com", "NULL", os.urandom(rdata)))
-        f = event(r, qtype="NULL")
+        r = response(query(f"x{i}.tunnel.com", "NULL"), generic(f"x{i}.tunnel.com", "NULL", rng.randbytes(rdata)))
+        f = event(r.to_wire() + os.urandom(trailing), qtype="NULL")
         f["dnstap"]["timestamp-rfc3339ns"] = _ts(2 * i + 1)
         lines += [e, f]
     paxson = main.paxson_window_for({'global': {}}, {'tunnel.com'}, "replay")
@@ -38,14 +41,28 @@ def _window(n=10, rdata=300):
 
 def test_raw_bytes_per_channel():
     counts, never, flag = _window()
-    assert counts["tunnel_up_bytes_by_channel"] == {"name": 20, "edns": 100, "records": 0}
-    assert counts["tunnel_down_bytes_by_channel"] == {"answer": 3000, "authority": 0, "additional": 0, "edns": 0}
+    assert counts["tunnel_up_bytes_by_channel"] == {"name": 20, "edns": 100, "records": 0, "rest": 0}
+    assert counts["tunnel_down_bytes_by_channel"] == {"answer": 3000, "authority": 0, "additional": 0, "edns": 0,
+                                                      "rest": 0}
     # The raw volumes are the end-to-end channels only.
     assert (counts["tunnel_up_bytes"], counts["tunnel_down_bytes"]) == (20, 3000)
     assert never["traffic_volume_down_bytes"] == 3000
     assert never["traffic_volume_down_bytes_by_channel"]["answer"] == 3000
-    assert never["traffic_volume_up_bytes_by_channel"] == {"name": 20, "edns": 100, "records": 0}
+    assert never["traffic_volume_up_bytes_by_channel"] == {"name": 20, "edns": 100, "records": 0, "rest": 0}
     assert flag["traffic_volume_down_bytes"] == 0
+
+
+def test_bytes_after_the_last_record_are_counted_hop_by_hop():
+    (plain, *_), (counts, never, _) = _window(), _window(trailing=100)
+    for direction in ("up", "down"):
+        assert counts[f"tunnel_{direction}_bytes_by_channel"]["rest"] == 1000
+        assert never[f"traffic_volume_{direction}_bytes_by_channel"]["rest"] == 1000
+        # Random bytes cannot be compressed: the hop-by-hop bound covers them ...
+        assert counts[f"paxson_{direction}_hop_bound_bytes"] >= 1000
+        # ... and the end-to-end volumes do not change.
+        assert counts[f"tunnel_{direction}_bytes"] == plain[f"tunnel_{direction}_bytes"]
+    assert counts["paxson_bound_bytes"] == plain["paxson_bound_bytes"]
+    assert counts["paxson_down_bound_bytes"] == plain["paxson_down_bound_bytes"]
 
 
 def test_downlink_bound_per_window_and_detector():
