@@ -1048,10 +1048,10 @@ def add_leak_shares(results: list, counts: dict) -> None:
     ``ulv_percent`` is how much of the exfiltrated file left before the
     detector's alarm. In DNSExfiltrator mode it is exact: ``net_up_bytes`` (file
     bytes of the data chunks before the alarm) over the file size the tool
-    announced (``ulv_basis: "file"``). Where the net leak is the Paxson bound
+    announced (``ulv_basis: "file"``). Where ``net_up_bytes`` is the Paxson bound
     (tunnel replays, ``net_volume_method: "paxson_bound"``) it is that bound
     over the bound of all tunnel queries of the window (``ulv_basis:
-    "paxson_bound"``), so ULV % always relates the net leak to the whole.
+    "paxson_bound"``), so the share always relates ``net_up_bytes`` to the whole.
     Otherwise it is the share of the window's raw tunnel uplink payload (query
     names) that passed before the alarm (``ulv_basis: "tunnel_payload"``). ``dlv_percent``
     is the raw share for the downlink (RDATA of the response records). ``paxson_ulv_percent``
@@ -2144,15 +2144,18 @@ def show_results(results, config_name=None, peacetime_logcount=0, wartime_durati
         logger.info("")
         return
 
+    # Leaked before the alarm, named as in the dashboard: Exact (DNSExfiltrator) or Paxson (replay).
+    measure = {"decoded": "Exact", "paxson_bound": "Paxson"}.get(results[0].get("net_volume_method") if results else None, "")
+    volume = lambda r, key: fmt_bytes(r[key]) if measure and r.get(key) is not None else "-"
     logger.info(f"{'Detector':<18} {'Prec':>6} {'Recall':>6} {'F1':>6} {'FPR':>8} "
-                f"{'TP':>4} {'FP':>5} {'FN':>4} {'Leak up':>11} {'Leak down':>11} {'Runtime':>8}")
+                f"{'TP':>4} {'FP':>5} {'FN':>4} {measure + ' ULV':>11} {measure + ' DLV':>11} {'Runtime':>8}")
     logger.info("-" * 96)
     sorted_results = sorted(results, key=lambda r: r.get('f1', 0), reverse=True)
     for r in sorted_results:
         logger.info(
             f"{r.get('detector_name', 'Unknown')[:18]:<18} {r.get('precision', 0):>6.3f} {r.get('recall', 0):>6.3f} "
             f"{r.get('f1', 0):>6.3f} {r.get('fpr', 0):>8.5f} {r.get('tp', 0):>4} {r.get('fp', 0):>5} {r.get('fn', 0):>4} "
-            f"{fmt_bytes(r.get('traffic_volume_up_bytes', 0)):>11} {fmt_bytes(r.get('traffic_volume_down_bytes', 0)):>11} "
+            f"{volume(r, 'net_up_bytes'):>11} {volume(r, 'net_down_bytes'):>11} "
             f"{r.get('runtime', 0):>7.1f}s"
         )
     for r in sorted_results:

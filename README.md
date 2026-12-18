@@ -14,7 +14,7 @@ setup → peacetime → benign-only window → tunnel replay window → DNSExfil
 - **Benign-only window** replays benign traffic only: every alarm is a false positive, so it measures each detector's false positive rate without adversarial load.
 - **Tunnel replay window** replays a recorded tunnel pcap alongside the benign traffic.
 - **DNSExfiltrator configurations** exfiltrate a file live with a modified [DNSExfiltrator](documentation/dnsexfiltrator.md), one window per configuration (baseline, parameter sweeps, attacker profiles), alongside the benign traffic.
-- **Evaluation** reports per window and detector the domain-level confusion matrix, precision, recall, F1, FPR, and the share of the file that left before the first alarm (ULV %).
+- **Evaluation** reports per window and detector the domain-level confusion matrix, precision, recall, F1, FPR, and the volume that leaked before the first alarm (Exact ULV, DLV and LV for DNSExfiltrator, Paxson ULV, DLV and LV for tunnel replays).
 
 Every phase is optional. A live dashboard follows the run, and every run ends with a static report.
 

@@ -135,7 +135,7 @@ The configuration keys (`file`, `password`, `throttle`, `throttle_random`, `labe
 
 ## What the metrics read from the traffic
 
-[`detection/exfil_payload.py`](../detection/exfil_payload.py) classifies every tunnel query of a window as init, data or dilution and decodes the size of each data chunk exactly from its length and the encoding announced in the init (base32: 5 bits per character, base32map: 5 bits per three-letter word, hex: 4 bits per character). Retried chunks are counted once. This gives the exact number of file bytes that passed before a detector's alarm (`net_up_bytes`) and the leaked share of the file (`ulv_percent`), see [Detectors and metrics](detectors.md#leakage).
+[`detection/exfil_payload.py`](../detection/exfil_payload.py) classifies every tunnel query of a window as init, data or dilution and decodes the size of each data chunk exactly from its length and the encoding announced in the init (base32: 5 bits per character, base32map: 5 bits per three-letter word, hex: 4 bits per character). Retried chunks are counted once. This gives the exact number of file bytes that passed before a detector's alarm (`net_up_bytes`) and the leaked share of the file (`ulv_percent`). The answers carry no data (random octets and the acknowledged sequence number), so Exact DLV (`net_down_bytes`) is 0 and Exact LV equals Exact ULV; see [Detectors and metrics](detectors.md#leakage).
 
 ## Known limitations
 

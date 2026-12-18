@@ -9,7 +9,7 @@ from detection.detector_base.detector_base import Detector
 from detection.detector_base.readfile import readjson
 from detection.predetector import Rules
 from detection.reporting import SUMMARY_KEYS
-from tests.helpers import FlagTunnel, Never, evt, gen, wartime, write_log
+from tests.helpers import FlagTunnel, Never, evt, gen, resp, wartime, write_log
 
 BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
@@ -65,9 +65,23 @@ def test_net_volume_counts_unique_data_chunks_up_to_each_alarm(tmp_path):
     assert counts['tunnel_net_up_bytes'] == 25
     assert counts['exfil_file_bytes'] == 3030
     assert [r['net_up_bytes'] for r in results] == [25, 10]
+    # The server's answers carry no data: exactly 0 down.
+    assert [(r['net_down_bytes'], r['net_down_method']) for r in results] == [(0, 'decoded')] * 2
+    assert counts['tunnel_net_down_bytes'] == 0
     assert results[0]['estimated_real_traffic_up_bytes'] == 25
     assert results[0]['ulv_basis'] == 'file'
     assert results[0]['ulv_percent'] == pytest.approx(100 * 25 / 3030)
+
+
+def test_downlink_of_a_dnsexfiltrator_window_is_exact_not_the_paxson_bound():
+    name = '0.%s.tunnel.com' % ('a' * 16)
+    paxson = main.paxson_window_for({'global': {}}, {'tunnel.com'}, "replay")
+    out = wartime([Never()], gen([evt(name), resp(name, [{'rdatatype': 'A', 'rdata': '17.4.200.0'}])]), payload=xp.DNSExfilPayload('base32'), paxson=paxson)
+    result, counts = out[0][0], out[5]
+    assert counts['tunnel_responses'] == 1
+    assert result['paxson_down_bytes'] > 0        # the bound stays available as a cross-check
+    assert (result['net_up_bytes'], result['net_down_bytes']) == (10, 0)
+    assert counts['tunnel_net_down_method'] == 'decoded'
 
 
 def test_net_volume_check():
@@ -121,6 +135,7 @@ def test_replay_net_leak_is_the_paxson_bound(replay_window_with_paxson):
     assert never['ulv_basis'] == 'paxson_bound'
     assert counts['tunnel_net_method'] == 'paxson_bound'
     assert counts['tunnel_net_up_bytes'] == counts['paxson_bound_bytes']
+    assert (never['net_down_bytes'], never['net_down_method']) == (0, 'paxson_bound')  # no response in this window
 
 
 def test_paxson_bound_includes_every_line_the_predetector_flags():

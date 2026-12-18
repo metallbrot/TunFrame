@@ -35,7 +35,8 @@ SUMMARY_KEYS = (
     "estimated_real_traffic_up_bytes", "net_up_bytes", "net_volume_method",
     "ulv_percent", "ulv_basis", "dlv_percent",
     "paxson_up_bytes", "paxson_ulv_percent", "exfil_rate_bytes_per_s",
-    "net_down_bytes", "paxson_down_bytes", "paxson_dlv_percent", "paxson_up_hop_bytes", "paxson_down_hop_bytes",
+    "net_down_bytes", "net_down_method", "paxson_down_bytes", "paxson_dlv_percent",
+    "paxson_up_hop_bytes", "paxson_down_hop_bytes",
     "runtime", "avg_process_time_ms", "processed_lines",
     "fp_domains_per_hour", "allowlist_size", "total_alarms", "rule_alarm_count",
 )

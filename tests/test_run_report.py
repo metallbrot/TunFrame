@@ -171,22 +171,21 @@ def test_dns_details_split_benign_and_tunnel_traffic(sampled_metrics):
     assert any('dns_detail' in s for s in samples)
 
 
-def test_report_bars_keep_replay_shares_and_leave_missing_values_out(tmp_path, monkeypatch):
-    """ULV % of a replay window is drawn (a missed tunnel is 100 %); a missing value is a gap, not 0."""
+def test_report_bars_leave_missing_values_out(tmp_path, monkeypatch):
+    """A missing value is a gap in the bars, not 0."""
     matplotlib = pytest.importorskip('matplotlib')
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     from detection import report_charts as rc
 
-    configs = [{'name': 'replay', 'detectors': [{'detector': 'D', 'ulv_percent': 100.0}]},
-               {'name': 'exfil', 'dnsexfiltrator_config': {'encoding': 'base32'},
-                'detectors': [{'detector': 'D', 'ulv_percent': 40.0}]},
-               {'name': 'empty', 'detectors': [{'detector': 'D', 'ulv_percent': None}]}]
+    configs = [{'name': 'a', 'detectors': [{'detector': 'D', 'f1': 1.0}]},
+               {'name': 'b', 'detectors': [{'detector': 'D', 'f1': 0.4}]},
+               {'name': 'empty', 'detectors': [{'detector': 'D', 'f1': None}]}]
     figures = []
     monkeypatch.setattr(plt, 'close', figures.append)
-    rc._grouped_bars(plt, rc.THEMES['light'], configs, ['D'], 'ulv_percent', tmp_path / 'b.png')
+    rc._grouped_bars(plt, rc.THEMES['light'], configs, ['D'], 'f1', tmp_path / 'b.png')
     heights = [p.get_height() for p in figures[0].axes[0].patches]
-    assert heights[:2] == [100.0, 40.0]
+    assert heights[:2] == [1.0, 0.4]
     assert heights[2] != heights[2]  # NaN: no bar
 
 
@@ -196,3 +195,18 @@ def test_leak_shares_warn_when_a_dnsexfiltrator_window_has_no_file_size(caplog):
         main.add_leak_shares(results, {'tunnel_up_bytes': 100})
     assert results[0]['ulv_basis'] == 'tunnel_payload'
     assert 'without an announced file size' in caplog.text
+
+
+def test_report_leaked_volumes_are_exact_or_paxson_never_both():
+    from detection import report_charts as rc
+    # net_down_bytes of the DNSExfiltrator window: as older runs recorded it (the Paxson bound).
+    exfil = {'name': 'exfil', 'detectors': [{'detector': 'D', 'net_up_bytes': 25, 'net_down_bytes': 7,
+                                             'net_volume_method': 'decoded'}]}
+    replay = {'name': 'replay', 'detectors': [{'detector': 'D', 'net_up_bytes': 25, 'net_down_bytes': 7,
+                                               'net_volume_method': 'paxson_bound'}]}
+    values = lambda config: {key: rc._value(config, 'D', key) for key in rc.LEAKS if rc._value(config, 'D', key) is not None}
+    assert values(exfil) == {'exact_ulv': 25, 'exact_dlv': 0, 'exact_lv': 25}
+    assert values(replay) == {'paxson_ulv': 25, 'paxson_dlv': 7, 'paxson_lv': 32}
+    assert rc._with_value([exfil, replay], ['D'], 'exact_lv') == [exfil]
+    assert rc._with_value([exfil, replay], ['D'], 'f1') == [exfil, replay]
+    assert rc._leak_keys([replay], ['D']) == ['paxson_ulv', 'paxson_dlv', 'paxson_lv']

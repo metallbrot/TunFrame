@@ -22,12 +22,18 @@ the net volume needs no estimate:
 A retried query repeats the same sequence number and chunk; each chunk is
 counted once (key: sequence number and chunk text). For every completed
 transfer the unique chunks add up to the file size announced in the init.
+
+The downlink carries no data: the server answers every query with an A record
+of random octets, whose last octet acknowledges the sequence number of a data
+query. Like the sequence number itself on the uplink, that is protocol overhead,
+so the exact net downlink volume is ``NET_DOWN_BYTES`` = 0.
 """
 import base64
 import binascii
 
 from detection.detector_base.feature_extraction import get_fqdn, get_registered_domain, is_response
 
+NET_DOWN_BYTES = 0  # file or command bytes in the server's answers
 BITS_PER_CHAR = {"base32": 5.0, "base32map": 5.0 / 3.0, "hex": 4.0, "base64": 6.0}
 # base32map alphabet of the client: base32 value -> word (dnsExfiltrator.cs, ``map``).
 WORDS = ["kit", "van", "web", "you", "for", "set", "big", "fin", "sly", "app", "get", "hot", "mix", "dug",

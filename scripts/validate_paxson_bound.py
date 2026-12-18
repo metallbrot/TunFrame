@@ -39,7 +39,7 @@ def check_run(run_dir: Path) -> tuple:
         if bound is None:
             print(f"{path.stem:<44} {'–':>9}  (no Paxson bound: run predates the metric or window skipped)")
             continue
-        # Only decoded windows have a known payload; in replay windows the net leak IS the bound.
+        # Only decoded windows have a known payload; in replay windows the uploaded volume IS the bound.
         decoded = stats.get("tunnel_net_method", "decoded") == "decoded" and "tunnel_data_queries" in stats
         payload = stats.get("tunnel_net_up_bytes") if decoded else None
         rate = _fmt_rate(stats.get("exfil_rate_bytes_per_s"))
