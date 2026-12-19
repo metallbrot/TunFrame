@@ -2,6 +2,7 @@
 import pytest
 
 import main
+from config.network_model import NetworkModel, parse_network_model
 from detection import evaluate as ev
 
 
@@ -313,3 +314,46 @@ def test_missing_pcaps_named_per_replay_window():
         'replay': True, 'pcaps': [{'pcap': 'a.pcap', 'tunneling_domains': ['a.com']},
                                   {'pcap': 'b.pcap', 'tunneling_domains': ['b.com']}]}}}
     assert [label for label, _ in main.missing_pcaps(cfg)] == ['tunnel (tunnel_replay_a)', 'tunnel (tunnel_replay_b)']
+
+
+# --- network model -----------------------------------------------------------------------------
+
+def test_network_model_defaults():
+    assert parse_network_model({}) == NetworkModel(
+        remap=True, seed=42, host_selection='iqr', fixed_host='', shadow_cache=True, validate_live=True,
+        flush_all_caches=True, cache_filter='per_detector')
+
+
+def test_example_config_lists_every_network_model_key_with_its_default():
+    cfg = main.load_config(main.PROJECT_ROOT / 'example_config.yaml')
+    assert parse_network_model(cfg) == parse_network_model({})
+    block = cfg['network_model']
+    assert set(block) == {'remap', 'shadow_cache', 'flush_all_caches'}
+    assert set(block['remap']) == {'enabled', 'seed', 'host_selection', 'fixed_host'}
+    assert set(block['shadow_cache']) == {'enabled', 'validate_live'}
+    assert 'cache_filter' in cfg['detectors']
+
+
+def test_no_cache_filter_without_a_shadow_cache():
+    model = parse_network_model({'network_model': {'shadow_cache': {'enabled': False}},
+                                 'detectors': {'cache_filter': 'all'}})
+    assert model.effective_cache_filter == 'none'
+
+
+@pytest.mark.parametrize('cfg', [
+    {'network_model': []},
+    {'network_model': {'remapping': {}}},
+    {'network_model': {'remap': {'sed': 1}}},
+    {'network_model': {'remap': {'enabled': 'yes'}}},
+    {'network_model': {'remap': {'seed': 1.5}}},
+    {'network_model': {'remap': {'seed': True}}},
+    {'network_model': {'remap': {'host_selection': 'median'}}},
+    {'network_model': {'remap': {'host_selection': 'fixed'}}},                                # no host
+    {'network_model': {'remap': {'host_selection': 'fixed', 'fixed_host': '10.0.0.300'}}},
+    {'network_model': {'shadow_cache': {'validate_live': 1}}},
+    {'network_model': {'flush_all_caches': 'no'}},
+    {'detectors': {'cache_filter': 'paxson'}},
+])
+def test_invalid_network_model_rejected(cfg):
+    with pytest.raises(ValueError):
+        parse_network_model(cfg)

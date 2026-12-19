@@ -45,6 +45,7 @@ from detection.evaluate import load_detectors, run_peacetime, run_wartime, gener
 from detection.detector_base.readfile import readjson, log_end_offset
 from detection.detector_base.feature_extraction import normalize_name, normalize_tunneling_domains, get_registered_domain, parse_subdomain_case
 from config.dns_config_generator import generate_all_configs, BIND_SERVERS, RNDC_CONTAINER_KEY_PATH
+from config.network_model import NetworkModel, parse_network_model, read_cache_limits
 from detection.reporting import RunReport, ReportLogHandler
 from detection.monitoring import MetricsSampler, ControlWatcher
 from detection.exfil_payload import DNSExfilPayload
@@ -213,30 +214,38 @@ def docker_exec_bg_logged(container: str, logfile: str, *tool_cmd: str, check: b
     return subprocess.run(cmd, capture_output=True, text=True, check=check)
 
 
+# Settings of network_model and detectors.cache_filter; run_setup() replaces them with the configured ones.
+NETWORK_MODEL = NetworkModel(remap=False, shadow_cache=False, validate_live=False, flush_all_caches=False)
+
+
 def flush_tunnel_cache(domains) -> bool:
-    """Drop cached answers for the tunnel domains on every simulated BIND server.
+    """Drop cached answers on every simulated BIND server: everything, or only the tunnel domains.
 
     DNSExfiltrator sends byte-identical queries when file, password and
     encoding stay the same, and its server answers the init query with a TTL.
     Without a flush, the next configuration's init is answered from the cache
     with the previous session's ACK: the new server never sees it and the
-    client aborts with WrongAck. Only the tunnel domains are flushed; cached
+    client aborts with WrongAck. With ``network_model.flush_all_caches`` the
+    whole cache goes (``rndc flush``), so every window starts with empty
+    caches; otherwise only the tunnel domains (``rndc flushtree``) and cached
     benign answers stay.
 
     Returns:
         bool: True if every flush succeeded.
     """
+    commands = ([("flush",)] if NETWORK_MODEL.flush_all_caches
+                else [("flushtree", str(domain)) for domain in domains])
     ok = True
     for server in BIND_SERVERS:
-        for domain in domains:
+        for command in commands:
             result = subprocess.run(
                 ["docker", "exec", server, "rndc", "-k", RNDC_CONTAINER_KEY_PATH,
-                 "-s", "127.0.0.1", "flushtree", str(domain)],
+                 "-s", "127.0.0.1", *command],
                 capture_output=True, text=True, check=False,
             )
             if result.returncode != 0:
                 ok = False
-                logger.warning(f"[!] Could not flush cached {domain} answers on {server}: "
+                logger.warning(f"[!] rndc {' '.join(command)} failed on {server}: "
                                f"{(result.stderr or result.stdout).strip()}")
     return ok
 
@@ -1499,7 +1508,8 @@ IGNORED_CONFIG_KEYS = {
 # (dnsexfiltrator.baseline: _check_dnsexfil_keys) or a list (sweeps, profiles).
 KNOWN_CONFIG_KEYS = {
     'global': {'name': None, 'description': None, 'public_resolver': None, 'subdomain_case': None},
-    'detectors': {'active': None},
+    'detectors': {'active': None, 'cache_filter': None},
+    'network_model': None,   # checked by parse_network_model()
     'timing': {'wartime_duration': None, 'replay_duration': None, 'dnsexfiltrator_duration': None,
                'peacetime_duration': None, 'benign_only_duration': None},
     'allowlist': {'global_allowlist_path': None},
@@ -1845,8 +1855,9 @@ def run_setup(cfg: dict):
                 public_resolver, global_allowlist, active_detectors, results_file,
                 dnsexfil_configs)
     """
-    global RESULTS_DIR
+    global RESULTS_DIR, NETWORK_MODEL
     check_config_keys(cfg)
+    NETWORK_MODEL = parse_network_model(cfg)
     RESULTS_DIR = resolve_results_dir(cfg)
     report = start_run_report(cfg)
     logger.info(f"[+] Run directory: {report.dir}")
@@ -2696,7 +2707,8 @@ def run_wartime_phase(
             # Every configuration must reach its own server: drop answers the
             # resolver chain cached for the previous configuration's queries.
             if flush_tunnel_cache(domains):
-                logger.info(f"[+] Flushed cached answers for {', '.join(domains)}")
+                logger.info("[+] Flushed every DNS cache" if NETWORK_MODEL.flush_all_caches
+                            else f"[+] Flushed cached answers for {', '.join(domains)}")
 
             # Record where this configuration starts in the log BEFORE starting
             # DNSExfiltrator; the log is never truncated while the collector runs.

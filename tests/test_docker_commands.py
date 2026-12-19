@@ -5,6 +5,7 @@ import pytest
 
 import main
 from config import dns_config_generator as dcg
+from config.network_model import CacheLimits, parse_network_model, read_cache_limits
 
 
 class FakeRun:
@@ -54,6 +55,46 @@ def test_tunnel_cache_flush_covers_resolver_root_and_tld(docker_calls):
     assert main.flush_tunnel_cache(['tunnel.com'])
     assert [c[2] for c in docker_calls] == list(dcg.BIND_SERVERS)
     assert all(c[-2:] == ['flushtree', 'tunnel.com'] for c in docker_calls)
+
+
+def test_flush_all_caches_empties_every_server_once(docker_calls, monkeypatch):
+    monkeypatch.setattr(main, 'NETWORK_MODEL', parse_network_model({}))
+    assert main.flush_tunnel_cache(['tunnel.com', 'b.net'])
+    assert [(c[2], c[-1]) for c in docker_calls] == [(server, 'flush') for server in dcg.BIND_SERVERS]
+
+
+def bind_confs(tmp_path, **kwargs):
+    dcg.generate_all_configs(['tunnel.com', 'b.net'], '192.168.4.4', '1.1.1.1',
+                             os.path.join(main.PROJECT_ROOT, 'config', 'templates'), str(tmp_path), **kwargs)
+    return {s: (tmp_path / s / 'config' / 'named.conf').read_text() for s in dcg.BIND_SERVERS}
+
+
+def test_every_bind_server_has_the_resolvers_cache_limits(tmp_path):
+    bind_confs(tmp_path)
+    limits = [read_cache_limits(tmp_path / s / 'config' / 'named.conf') for s in dcg.BIND_SERVERS]
+    assert limits == [CacheLimits(max_ttl=3600, max_ncache_ttl=60)] * 3
+
+
+def test_tunnel_zones_never_fall_back_to_the_internet(tmp_path):
+    for conf in bind_confs(tmp_path).values():
+        zones = [conf[conf.index(f'zone "{d}"'):].split('\n}', 1)[0] for d in ('tunnel.com', 'b.net')]
+        assert all('forward only;' in zone for zone in zones)
+
+
+def test_root_logs_queries_only_for_the_live_validation(tmp_path):
+    logged = bind_confs(tmp_path, log_root_queries=True)
+    assert [s for s, conf in logged.items() if 'category queries' in conf] == ['root-simulator']
+    plain = bind_confs(tmp_path)
+    assert not any('logging' in conf or '{' + 'LOGGING' in conf for conf in plain.values())
+
+
+@pytest.mark.parametrize('text, expected', [
+    ('max-cache-ttl 1h30m; max-ncache-ttl 2M;', CacheLimits(5400, 120)),
+    ('# max-cache-ttl 5;\n/* max-ncache-ttl 5; */ max-cache-size 10M;', CacheLimits()),   # BIND's defaults
+])
+def test_cache_limits_are_read_from_named_conf(tmp_path, text, expected):
+    (tmp_path / 'named.conf').write_text(text)
+    assert read_cache_limits(tmp_path / 'named.conf') == expected
 
 
 def test_capture_runs_one_tcpdump_per_interface_and_stops_with_sigterm(docker_calls, monkeypatch, tmp_path):
