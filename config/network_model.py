@@ -15,17 +15,12 @@ GATEWAY_IP = "172.16.0.1"
 RESOLVER_IP = "172.16.0.2"
 TUNNEL_CLIENT_IP = "172.16.40.40"   # dnsexfiltrator-client; the chosen benign host gets the same address
 
-HOST_SELECTIONS = ("iqr", "random", "fixed")
 CACHE_FILTERS = ("per_detector", "all", "none")
 
 
 @dataclass(frozen=True)
 class NetworkModel:
     """Validated settings, see documentation/configuration.md#network-model."""
-    remap: bool = True
-    seed: int = 42
-    host_selection: str = "iqr"
-    fixed_host: str = ""
     shadow_cache: bool = True
     validate_live: bool = True
     flush_all_caches: bool = True
@@ -69,29 +64,14 @@ def parse_network_model(cfg: dict) -> NetworkModel:
     """Validate ``network_model`` and ``detectors.cache_filter``; unset keys get their defaults.
 
     Raises:
-        ValueError: Unknown key, wrong type or value, or ``host_selection: fixed`` without a valid ``fixed_host``.
+        ValueError: Unknown key, wrong type or value.
     """
-    block = _mapping((cfg or {}).get("network_model"), "network_model", ("remap", "shadow_cache", "flush_all_caches"))
-    remap = _mapping(block.get("remap"), "network_model.remap", ("enabled", "seed", "host_selection", "fixed_host"))
+    block = _mapping((cfg or {}).get("network_model"), "network_model", ("shadow_cache", "flush_all_caches"))
     shadow = _mapping(block.get("shadow_cache"), "network_model.shadow_cache", ("enabled", "validate_live"))
 
-    seed = remap.get("seed")
-    seed = 42 if seed is None else seed
-    if isinstance(seed, bool) or not isinstance(seed, int):
-        raise ValueError(f"network_model.remap.seed must be an integer; got {seed!r}")
-    selection = _choice(remap.get("host_selection"), "network_model.remap.host_selection", HOST_SELECTIONS)
-    fixed_host = remap.get("fixed_host") or ""
-    if selection == "fixed" or fixed_host:
-        try:
-            fixed_host = str(ipaddress.IPv4Address(fixed_host))
-        except ValueError:
-            raise ValueError("network_model.remap.fixed_host must be the IPv4 address of a client in the benign pcap "
-                             f"(as recorded); got {fixed_host!r}") from None
     detectors = (cfg or {}).get("detectors")
     cache_filter = detectors.get("cache_filter") if isinstance(detectors, dict) else None
     return NetworkModel(
-        remap=_bool(remap, "enabled", "network_model.remap"), seed=seed, host_selection=selection,
-        fixed_host=fixed_host,
         shadow_cache=_bool(shadow, "enabled", "network_model.shadow_cache"),
         validate_live=_bool(shadow, "validate_live", "network_model.shadow_cache"),
         flush_all_caches=_bool(block, "flush_all_caches", "network_model"),

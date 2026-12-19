@@ -55,7 +55,6 @@ from detection.paxson_bound import PaxsonWindow, parse_compressors, window_case
 from detection.report_charts import build_report, fmt_bytes
 from detection.capture import merge_pcaps
 from detection.shadow_cache import LiveValidation, ShadowCache
-from tools.pcap_remap import RemapError, Replay, read_keeplist, remap_run
 
 CONFIG_PATH = PROJECT_ROOT / "config.yaml"
 DOCKER_PATH = PROJECT_ROOT / "docker"
@@ -219,7 +218,7 @@ def docker_exec_bg_logged(container: str, logfile: str, *tool_cmd: str, check: b
 
 
 # Settings of network_model and detectors.cache_filter; run_setup() replaces them with the configured ones.
-NETWORK_MODEL = NetworkModel(remap=False, shadow_cache=False, validate_live=False, flush_all_caches=False)
+NETWORK_MODEL = NetworkModel(shadow_cache=False, validate_live=False, flush_all_caches=False)
 SHADOW_CACHE = None   # ShadowCache of the current run, or None (network_model.shadow_cache.enabled: false)
 
 
@@ -500,16 +499,7 @@ def capture_stop() -> None:
         logger.info(f"[+] Captured {packets} packets of {window}: {target.relative_to(REPORT.dir)}")
 
 
-# ---------------------------------------------------------------------------
-# Pcap remapping (network_model.remap, tools/pcap_remap.py)
-#
-# The rewritten pcaps of a run live in REMAP_DIR inside traffic.pcap_path, which the replayer
-# container mounts, and are deleted at the end of the run. Results keep naming the configured
-# pcaps; only tcpreplay and editcap get the rewritten files (replayed_pcap()).
-# ---------------------------------------------------------------------------
-REMAP_DIR = ".tunframe-remap"
 NETWORK_MANIFEST = "network_model.json"
-REMAPPED = {}   # ("benign" | "tunnel", configured pcap) -> rewritten pcap, both relative to traffic.pcap_path
 
 
 def pcap_directory(cfg: dict) -> Path:
@@ -531,69 +521,30 @@ def warn_replay_rate(cfg: dict, replays: list, report: RunReport) -> None:
         report.add_warning(text)
 
 
-def replayed_pcap(kind: str, pcap: str) -> str:
-    """The pcap that is replayed for the configured one: rewritten, or itself without remapping."""
-    return REMAPPED.get((kind, pcap), pcap)
+def save_network_manifest(cfg: dict, replays: list, report: RunReport) -> None:
+    """Store how the replayed pcaps were rewritten into the network model in the run directory.
 
-
-def clear_remapped(cfg: dict) -> None:
-    """Delete the rewritten pcaps (also those a killed run left)."""
-    REMAPPED.clear()
-    shutil.rmtree(pcap_directory(cfg) / REMAP_DIR, ignore_errors=True)
-
-
-def remap_pcaps(cfg: dict, replays: list, window_lengths: list, report: RunReport) -> None:
-    """Rewrite the run's pcaps into the network model and write the manifest into the run directory.
-
-    Missing pcaps are left out; the user has confirmed to run without them.
-
-    Args:
-        window_lengths: Seconds of every tunnel window, ``None`` for "until finished".
-
-    Raises:
-        RemapError: A pcap does not fit the model, or it could not be rewritten.
+    ``scripts/pcap_remap.py`` writes a manifest next to every pcap it rewrites. A pcap without one is
+    replayed as it is; a warning says so.
     """
-    clear_remapped(cfg)
-    if not NETWORK_MODEL.remap:
-        return
-    pcap_dir = pcap_directory(cfg)
-    benign = None
-    benign_pcap = cfg_safe_get(cfg, ["traffic", "benign", "pcap"], "")
-    if cfg_safe_get(cfg, ["traffic", "benign", "enabled"], False) and benign_pcap and (pcap_dir / benign_pcap).is_file():
-        benign = Replay(benign_pcap, parse_pps(cfg_safe_get(cfg, ["traffic", "benign", "pps"]), "traffic.benign.pps"))
-    tunnels = {}
-    for replay in replays:   # a pcap replayed in several windows is rewritten once
-        if (pcap_dir / replay["pcap"]).is_file():
-            known = tunnels.setdefault(replay["pcap"], Replay(replay["pcap"], replay["pps"]))
-            known.domains = tuple(sorted({*known.domains, *map(normalize_name, replay["tunneling_domains"])}))
-    if benign is None and not tunnels:
-        return
-    logger.info("[+] Rewriting the pcaps into the network model...")
-    set_phase("setup", "rewriting the pcaps")
-    fixed = [seconds for seconds in window_lengths if seconds is not None]
-    manifest = None
-    try:
-        rewritten, manifest = remap_run(
-            benign, list(tunnels.values()), pcap_dir, pcap_dir / REMAP_DIR, NETWORK_MODEL,
-            window_seconds=max(fixed, default=None),
-            until_replayed=config_window_duration(cfg, "replay") is None,
-            keeplist=read_keeplist(COLLECTOR_CONFIG.with_name("ip_keeplist.txt")))
-    except RemapError as e:
-        manifest = dict(e.manifest, error=str(e)) if e.manifest else None
-        raise
-    finally:
-        if manifest is not None:
-            write_json_atomic(report.dir / NETWORK_MANIFEST, manifest)
-    REMAPPED.update(rewritten)
-    for text in manifest["warnings"]:
-        logger.warning(f"[!] Network model: {text}")
-        report.add_warning(f"Network model: {text}")
-    for entry in manifest["pcaps"]:
-        check = entry["validation"]
-        logger.info(f"[+] {entry['pcap']}: {entry['clients']} clients, {entry['servers']} servers; {entry['host']} "
-                    f"becomes {manifest['tunnel_client']}; {check['packets']} packets, "
-                    f"{check['unanswered_in_recording']} of {check['queries']} queries unanswered in the recording")
-    set_phase("setup")
+    pcaps = [replay["pcap"] for replay in replays]
+    if cfg_safe_get(cfg, ["traffic", "benign", "enabled"], False):
+        pcaps.append(cfg_safe_get(cfg, ["traffic", "benign", "pcap"], ""))
+    manifests, recorded = [], []
+    for pcap in dict.fromkeys(filter(None, pcaps)):
+        path = pcap_directory(cfg) / pcap
+        try:
+            manifests.append({"file": pcap, **json.loads(path.with_suffix(".json").read_text())})
+        except (OSError, ValueError):
+            if path.is_file():
+                recorded.append(pcap)
+    if manifests:
+        write_json_atomic(report.dir / NETWORK_MANIFEST, manifests)
+    if recorded:
+        text = (f"{', '.join(recorded)}: replayed as recorded, not rewritten into the network model "
+                "(scripts/pcap_remap.py)")
+        logger.warning(f"[!] {text}")
+        report.add_warning(text)
 
 
 def prepare_wartime_segment(label: str, pcap: str, packets_sent: int, host_pcap_dir: Path) -> str:
@@ -618,7 +569,7 @@ def prepare_wartime_segment(label: str, pcap: str, packets_sent: int, host_pcap_
         logger.warning(f"[!] {label} pcap {src} not found; cannot slice, replaying from packet 0")
         return pcap
     segment = f"{src.stem}__wartime_segment.pcap"
-    dst = src.with_name(segment)
+    dst = host_pcap_dir / segment
     try:
         # editcap <in> <out> 1-N  deletes packets 1..N, keeping N+1..end.
         subprocess.run(
@@ -633,7 +584,7 @@ def prepare_wartime_segment(label: str, pcap: str, packets_sent: int, host_pcap_
         logger.warning(f"[!] {label} wartime segment is empty (peacetime consumed the whole pcap?)")
         return pcap
     logger.info(f"[+] {label}: skipping {packets_sent} peacetime packets; wartime replays {segment}")
-    return str(dst.relative_to(host_pcap_dir))
+    return segment
 
 
 # Ratio of encoded query characters to raw payload bytes per encoding
@@ -2169,7 +2120,7 @@ def run_setup(cfg: dict):
     # Last check before containers are touched: it may wait for the user.
     confirm_missing_pcaps(cfg, report)
     warn_replay_rate(cfg, replays, report)
-    remap_pcaps(cfg, replays, window_lengths, report)
+    save_network_manifest(cfg, replays, report)
 
     results_file = report.config_file("wartime")
     
@@ -2239,7 +2190,7 @@ def run_peacetime_phase(
     # peacetime disabled it is started by every wartime window.
     if peacetime_duration:
         if benign_enabled:
-            managed_replay_start("benign", replayed_pcap("benign", benign_pcap), benign_pps)
+            managed_replay_start("benign", benign_pcap, benign_pps)
             logger.info(f"[+] Benign traffic started - running for {format_duration(peacetime_duration)}...")
         else:
             logger.info("[+] No benign traffic - waiting for external DNS traffic or wartime...")
@@ -2471,7 +2422,7 @@ def run_wartime_phase(
     benign_pps = cfg_safe_get(cfg, ["traffic", "benign", "pps"])
 
     benign_wartime_pcap = (
-        prepare_wartime_segment("benign", replayed_pcap("benign", benign_pcap), peacetime_packets.get("benign", 0), host_pcap_dir)
+        prepare_wartime_segment("benign", benign_pcap, peacetime_packets.get("benign", 0), host_pcap_dir)
         if benign_enabled else benign_pcap
     )
 
@@ -2545,8 +2496,8 @@ def run_wartime_phase(
         capture_start(name)
         start_background_replays()
         if tunnel_pcap:
-            managed_replay_start("tunnel", replayed_pcap("tunnel", pcap), pps)
-        replay_watcher = replay_end_watcher(replayed_pcap("tunnel", pcap)).start() if until_finished else None
+            managed_replay_start("tunnel", pcap, pps)
+        replay_watcher = replay_end_watcher(pcap).start() if until_finished else None
         window_start = datetime.now()
 
         # Benign-only window: copies of the detectors without their allowlist and with the
@@ -3471,7 +3422,6 @@ def main():
         except Exception as e:
             logger.warning(f"[!] Capture not saved: {e}")
         compose_down()
-        clear_remapped(cfg)
         finalize_run_report(run_status, run_reason)
 
 

@@ -19,18 +19,39 @@ Why this vantage point:
 - It is complete: the monitor also sees the queries the resolver answers from its cache. An upstream monitor misses them.
 - The price is that the monitor sees queries that never leave the network and so cannot leak anything. Paxson et al. remove them with a *cached query filter* (§6.1). TunFrame marks them ([shadow cache](#shadow-cache)) and lets you choose who drops them ([cache filter](#cache-filter)).
 
-Recorded pcaps come from other networks with other addresses. [Remapping](#remapping) fits them into the model, so benign hosts and the tunnel client share one subnet and one resolver. All settings are in [`network_model`](configuration.md#network-model); the results of both steps are stored in the [run directory](output.md).
+Recorded pcaps come from other networks with other addresses. [Remapping](#remapping) fits them into the model, so benign hosts and the tunnel client share one subnet and one resolver. The settings of a run are in [`network_model`](configuration.md#network-model); the results of both steps are stored in the [run directory](output.md).
 
 ## Remapping
 
-[`tools/pcap_remap.py`](../tools/pcap_remap.py) rewrites the addresses of every replayed pcap during setup. The configured pcaps are never changed: the rewritten copies live in `.tunframe-remap/` inside `traffic.pcap_path` and are deleted when the run ends. `tcprewrite` (part of tcpreplay) is needed on the host.
+[`scripts/pcap_remap.py`](../scripts/pcap_remap.py) rewrites the addresses of recorded pcaps. Run it once before an experiment; `main.py` only replays the files named in `config.yaml`. It needs `tcprewrite` (part of tcpreplay).
+
+```bash
+python3 scripts/pcap_remap.py --check --benign pcaps/benign.pcap     # do they fit? writes nothing
+python3 scripts/pcap_remap.py --benign pcaps/benign.pcap \
+    --tunnel pcaps/iodine.pcap tunnel.com --tunnel pcaps/dnscat2.pcap example.com
+```
+
+`benign.pcap` becomes `benign__remapped.pcap` next to it, with the manifest `benign__remapped.json`. The recorded file is not changed. Put the new names into `traffic`. A pcap without a manifest is replayed as it is, with a warning.
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `--benign PCAP` | The benign pcap | none |
+| `--tunnel PCAP DOMAIN [DOMAIN ...]` | A tunnel pcap and its tunnel domains; can be repeated | none |
+| `--check` | Only check the pcaps and choose the benign host | off |
+| `--seed N` | Client addresses and choice of the benign host | `42` |
+| `--host-selection iqr\|random`, `--fixed-host IP` | See [The benign host](#the-benign-host) | `iqr` |
+| `--window 10m` | Length of the longest tunnel window | length of the longest tunnel pcap |
+| `--benign-pps N` | `traffic.benign.pps`, if it is set: the statistics then refer to the time of the replay | recorded timing |
+| `--json` | Print the whole manifest | off |
+
+Pass all pcaps of one experiment in one call. Only then is it certain that two hosts do not get the same address.
 
 | Recorded | In the model |
 | --- | --- |
 | every server (an address that is asked or answers from port 53) | the resolver, `172.16.0.2` |
 | one benign client, the *benign host* | `172.16.40.40`, the address of the live DNSExfiltrator client |
 | the client in a tunnel pcap that asks for its `tunneling_domains` most often | `172.16.40.40` |
-| every other client | its own address in `172.16.0.0/16`, derived from `remap.seed` |
+| every other client | its own address in `172.16.0.0/16`, derived from `--seed` |
 
 The tunnel therefore runs on a host that also produces ordinary traffic, as on an infected workstation. Ports, names, payloads, TTLs and timestamps stay as recorded.
 
@@ -38,38 +59,36 @@ The address of a client depends on the seed, the pcap's name and its recorded ad
 
 ### Which pcaps fit
 
-A pcap must have been recorded between stub clients and their resolver. It is excluded as a whole, and the run aborts during setup, if it contains
+A pcap must have been recorded between stub clients and their resolver. It is rejected as a whole if it contains
 
-- an **upstream client**: an address that asks more than 10 servers and sends less than 90 % of its queries to its 3 busiest. That is how a recursive resolver behaves; a stub has at most three resolvers (`resolv.conf`) and at most asks others occasionally,
+- an **upstream client**: an address that gets answers from more than 10 servers, with less than 90 % of them from its 3 busiest. That is how a recursive resolver behaves; a stub has at most three resolvers (`resolv.conf`) and at most asks others occasionally. Only answers count: a program on an ordinary laptop may probe all root servers although a firewall blocks it,
 - a **forwarder**: an address that both sends queries and answers from port 53.
 
 Such a pcap shows traffic *behind* a resolver. Behind one address there are many hosts, and the queries answered from the cache are missing. Mapping it to a single stub client would be wrong.
 
-If only some hosts are at fault, the error message contains a `tshark` command that writes a copy without them. Check a pcap before a run; this writes nothing:
-
-```bash
-python3 tools/pcap_remap.py pcaps/benign.pcap [--pps N] [--window 10m] [--seed N]
-```
+If only some hosts are at fault, the error message contains a `tshark` command that writes a copy without them.
 
 ### The benign host
 
-With `remap.host_selection: iqr` (default) the benign host is an ordinary one. These clients are excluded first:
+With `--host-selection iqr` (default) the benign host is an ordinary one. These clients are excluded first:
 
 - the busiest 5 % by query rate,
-- clients active for less time than the longest tunnel window (counted in minutes with at least one query), because the tunnel would outlast their traffic. The length of a DNSExfiltrator window with `until_finished` is not known beforehand and does not count,
+- clients active for less time than the longest tunnel window (counted in minutes with at least one query), because the tunnel would outlast their traffic. The default is the longest tunnel pcap; give `--window` for longer windows,
 - clients with more than 50 % PTR queries (log analysers, scanners) or more than 10 % MX queries (mail servers).
 
 Among the rest, the seed picks one client that lies within the interquartile range of every statistic: query rate, number of registered domains, share of minutes with traffic, and the share of each query type (A, AAAA, PTR, MX, TXT, HTTPS, other). If no client meets all of them, it picks among those that meet the most and warns.
 
-`random` picks by seed among all clients that are not excluded. `fixed` takes `remap.fixed_host`, also an excluded one (with a warning). A pcap with a single client uses that client, with a warning. If every client is excluded, the run aborts; use `fixed` then.
+`random` picks by seed among all clients that are not excluded. `--fixed-host` takes a given client, also an excluded one (with a warning). A pcap with a single client uses that client, with a warning. If every client is excluded, the script stops; use `--fixed-host` then.
+
+The statistics cover the whole pcap, but a run replays only its beginning. In a long recording the chosen host may appear long after the last window has ended. The script prints when it is active and warns if it is silent for longer than a window; choose another one with `--fixed-host` or cut the pcap.
 
 ### Checks and manifest
 
-After the rewrite every packet is compared with its source. Only the addresses may differ and they must match the map, every answered query must still have its answer (same transaction ID and 5-tuple), and every client must pass the collector's `ip_keeplist.txt`. Any difference aborts the run. Queries that had no answer in the recording are counted, not treated as errors.
+After the rewrite every packet is compared with its source. Only the addresses may differ and they must match the map, every answered query must still have its answer (same transaction ID and 5-tuple), and every client must pass the collector's `ip_keeplist.txt`. Any difference stops the script, and no file is written. Queries that had no answer in the recording are counted, not treated as errors.
 
 Packets the model does not cover are not replayed: IPv6, non-DNS traffic, and packets that are not between a client and a server. The manifest counts them.
 
-`network_model.json` in the run directory records the seed, the benign host, the address map, the statistics and exclusion reasons of every client, the skipped packets and the check's result. If a pcap is excluded, it holds the reasons.
+The manifest records the seed, the benign host, the address map, the statistics and exclusion reasons of every client, the skipped packets and the check's result. `main.py` copies the manifests of the replayed pcaps into the run directory as [`network_model.json`](output.md#network_modeljson).
 
 ## Shadow cache
 
@@ -121,7 +140,7 @@ Dropped lines do not reach `detect()`. They still count in the leak volume that 
 - **Empty caches per window.** With `flush_all_caches` all three servers and the shadow cache are emptied before each window, so no window profits from the one before.
 - **Tunnel queries stay inside.** The tunnel zones are `forward only`. BIND's default, `forward first`, resolves a name itself when the forwarder does not answer, which would send tunnel queries to the real domain on the internet. They now fail with SERVFAIL instead. Benign live queries still go to `global.public_resolver`.
 
-These settings also apply with remapping and shadow cache switched off, except the flush, which has its own switch.
+These settings also apply to recorded pcaps and with the shadow cache switched off, except the flush, which has its own switch.
 
 ## Assumptions and limits
 
@@ -132,10 +151,11 @@ These settings also apply with remapping and shadow cache switched off, except t
 - **One resolver.** Clients that used several recorded servers share one cache in the model. The recorded servers may have answered the same name differently.
 - **Merged pcaps.** Hosts from different pcaps, or from different recordings in one pcap, share a subnet and a cache that never existed together.
 - **Few hosts.** A dataset with one client gives no realistic subnet; per-client baselines and false positive rates from it do not carry over to a network.
-- **Host statistics** cover the whole benign pcap, not only the part replayed in a window.
+- **Moving devices.** One device that was recorded in several networks had several addresses, and each becomes a host of its own. Such a pcap has fewer real hosts than the model shows, and few of them are active at the same time.
+- **Iterative queries** (without the RD flag, e.g. from `dig +trace`) are replayed like all others, although a real host would send them past the resolver.
 - **IPv4 and Ethernet only.** IPv6 packets are skipped; a pcap with another link type is rejected.
 - **Validation** covers only live DNSExfiltrator tunnel queries, not benign or replayed traffic.
 
 ## Reproducing older runs
 
-With `remap.enabled: false`, `shadow_cache.enabled: false` and `flush_all_caches: false` the evaluation gives the same results as before the network model for the same collector log (`tests/test_reproducibility.py`). The collector fix and the resolver settings above remain. Two things can therefore differ in a new run: replayed packets with addresses in `172.16.0.0/16` used to be logged twice, and unanswered tunnel queries used to leave for the internet.
+With the recorded pcaps, `shadow_cache.enabled: false` and `flush_all_caches: false` the evaluation gives the same results as before the network model for the same collector log (`tests/test_reproducibility.py`). The collector fix and the resolver settings above remain. Two things can therefore differ in a new run: replayed packets with addresses in `172.16.0.0/16` used to be logged twice, and unanswered tunnel queries used to leave for the internet.

@@ -16,7 +16,7 @@ setup → peacetime → benign-only window → tunnel replay window → DNSExfil
 - **DNSExfiltrator configurations** exfiltrate a file live with a modified [DNSExfiltrator](documentation/dnsexfiltrator.md), one window per configuration (baseline, parameter sweeps, attacker profiles), alongside the benign traffic.
 - **Evaluation** reports per window and detector the domain-level confusion matrix, precision, recall, F1, FPR, and the volume that leaked before the first alarm (Exact ULV, DLV and LV for DNSExfiltrator, Paxson ULV, DLV and LV for tunnel replays).
 
-All traffic is presented as that of one company network: stub clients in `172.16.0.0/16`, one internal resolver, and a monitor on the link between them. Replayed pcaps are rewritten to these addresses, the tunnel shares its host with an ordinary benign client, and every query the resolver would have answered from its cache is marked. See [Network model](documentation/network-model.md).
+All traffic is presented as that of one company network: stub clients in `172.16.0.0/16`, one internal resolver, and a monitor on the link between them. Recorded pcaps are rewritten to these addresses beforehand, so the tunnel shares its host with a benign client, and every query the resolver would have answered from its cache is marked. See [Network model](documentation/network-model.md).
 
 Every phase is optional. A live dashboard follows the run, and every run ends with a static report.
 
@@ -24,7 +24,7 @@ Every phase is optional. A live dashboard follows the run, and every run ends wi
 
 - Python ≥ 3.9
 - Docker with Docker Compose
-- `tcprewrite` (part of tcpreplay: `brew install tcpreplay` or `apt install tcpreplay`) on the host, to fit replayed pcaps into the [network model](documentation/network-model.md); not needed with `network_model.remap.enabled: false`
+- `tcprewrite` (part of tcpreplay: `brew install tcpreplay` or `apt install tcpreplay`) on the host, for `scripts/pcap_remap.py`, which fits recorded pcaps into the [network model](documentation/network-model.md)
 - Optional: `editcap` (part of Wireshark) on the host, so later windows continue the benign pcap after the part replayed in peacetime
 
 ## Setup
@@ -38,7 +38,12 @@ cp example_config.yaml config.yaml
 
 Then:
 
-1. Put your pcaps (benign traffic, optionally a tunnel recording) into `pcaps/`. They must have been recorded between clients and their resolver; check with `python3 tools/pcap_remap.py pcaps/<file>` (see [Which pcaps fit](documentation/network-model.md#which-pcaps-fit)).
+1. Put your pcaps (benign traffic, optionally a tunnel recording) into `pcaps/`. Then fit them into the network model and use the resulting `*__remapped.pcap` files in `config.yaml` (see [Remapping](documentation/network-model.md#remapping)):
+
+   ```bash
+   python3 scripts/pcap_remap.py --benign pcaps/benign.pcap --tunnel pcaps/tunnel.pcap tunnel.com
+   ```
+
 2. For DNSExfiltrator runs, put the files to exfiltrate into `docker/dnsexfiltrator-client/data/` (e.g. `synthetic_cc_data_100.csv`).
 3. Add your detectors under `detection/detectors/<name>/detector.py` (see [Adding a detector](#adding-a-detector)) and install their packages with `python3 scripts/install_detectors.py`.
 4. Optionally provide a global allowlist, e.g. the Tranco list in `allowlists/`.

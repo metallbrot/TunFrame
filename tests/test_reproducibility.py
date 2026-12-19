@@ -14,7 +14,7 @@ from tests.helpers import FlagTunnel, Never, Recorder, evt, gen, wartime
 GOLDEN = Path(__file__).parent / "data" / "before_network_model.json"
 CFG = {"traffic": {"pcap_path": "./pcaps", "benign": {"enabled": True, "pcap": "benign.pcap", "pps": 100}},
        "metrics": {"paxson": {"compressors": ["ppmd"]}},   # pinned; zlib and bz2 differ between systems
-       "network_model": {"remap": {"enabled": False}, "shadow_cache": {"enabled": False}, "flush_all_caches": False}}
+       "network_model": {"shadow_cache": {"enabled": False}, "flush_all_caches": False}}
 MEASURED = ("runtime", "avg_process_time_ms")
 
 
@@ -49,7 +49,7 @@ def compute(wire_model):
         found[source] = [results, logcount, tunnel_count, sorted(seen), sorted(alldomains), counts, detectors[2].seen]
     run, main.subprocess.run = main.subprocess.run, lambda cmd, **kw: commands.append(cmd)
     try:
-        name = getattr(main, "replayed_pcap", lambda kind, pcap: pcap)("benign", "benign.pcap")
+        name = "benign.pcap"
         main.managed_replay_start("benign", name, 100)
         segment = main.prepare_wartime_segment("benign", name, 0, main.PROJECT_ROOT / "pcaps")
         main.managed_replay_start("benign", segment, 100)

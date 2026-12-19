@@ -20,7 +20,7 @@ from detection import report_charts
 from detection.capture import read_packets
 from detection.wire import parse
 from tests.pcaps import lookup, stub_traffic, write_pcap
-from tools import pcap_remap as pr
+from scripts import pcap_remap as pr
 
 pytestmark = pytest.mark.skipif(not shutil.which("tcprewrite"), reason="tcprewrite is not installed")
 CLIENTS = [f"192.168.1.{n}" for n in range(10, 20)]
@@ -67,18 +67,20 @@ class FakeDocker:
                 "extracted": {"dns_payload": base64.b64encode(packet.dns).decode()}}
 
 
-def run(tmp_path, monkeypatch, **network_model):
-    """Run main.main() on synthetic pcaps; returns (fake docker, run directory, log lines)."""
+def run(tmp_path, monkeypatch, suffix="", **network_model):
+    """Run main.main() on synthetic pcaps (``suffix``: on the rewritten ones); returns (fake docker, run directory, log lines)."""
     pcaps = tmp_path / "pcaps"
     pcaps.mkdir()
     write_pcap(pcaps / "benign.pcap", stub_traffic(CLIENTS, minutes=6))
     # The tunnel client has the address of a benign client of the other recording.
     tunnel = [p for i in range(40) for p in lookup(i, CLIENTS[0], "10.0.0.53", f"{i % 30:08x}.tunnel.com", i + 1)]
     write_pcap(pcaps / "tunnel.pcap", tunnel)
+    if suffix:
+        pr.remap_run(pr.Replay(pcaps / "benign.pcap"), [pr.Replay(pcaps / "tunnel.pcap", None, ("tunnel.com",))])
     config = {"global": {"name": "model"}, "detectors": {"active": ["MarkAll"], "cache_filter": "all"},
               "timing": {"peacetime_duration": "1s", "benign_only_duration": "1s", "replay_duration": "until_finished"},
-              "traffic": {"pcap_path": str(pcaps), "benign": {"enabled": True, "pcap": "benign.pcap"},
-                          "tunnel": {"replay": True, "pcap": "tunnel.pcap", "tunneling_domains": ["tunnel.com"]}},
+              "traffic": {"pcap_path": str(pcaps), "benign": {"enabled": True, "pcap": f"benign{suffix}.pcap"},
+                          "tunnel": {"replay": True, "pcap": f"tunnel{suffix}.pcap", "tunneling_domains": ["tunnel.com"]}},
               "output": {"logdir": str(tmp_path / "results")}, "network_model": network_model}
     (tmp_path / "config.yaml").write_text(yaml.safe_dump(config))
 
@@ -107,12 +109,12 @@ def window(run_dir, name):
 
 
 def test_run_with_remapping_and_shadow_cache(tmp_path, monkeypatch):
-    docker, run_dir, lines = run(tmp_path, monkeypatch)
+    docker, run_dir, lines = run(tmp_path, monkeypatch, suffix=pr.SUFFIX)
 
     manifest = json.loads((run_dir / "network_model.json").read_text())
-    assert {(p["pcap"], p["status"]) for p in manifest["pcaps"]} == {("benign.pcap", "rewritten"),
-                                                                    ("tunnel.pcap", "rewritten")}
-    assert all(name.startswith(main.REMAP_DIR) for name in docker.replayed) and len(docker.replayed) == 4
+    assert {(m["file"], m["pcaps"][0]["pcap"]) for m in manifest} == {("benign__remapped.pcap", "benign.pcap"),
+                                                                     ("tunnel__remapped.pcap", "tunnel.pcap")}
+    assert len(docker.replayed) == 4
 
     clients = {e["network"]["query-ip"] for e in lines}
     assert all(pr.ipaddress.ip_address(ip) in CLIENT_NETWORK for ip in clients)
@@ -133,15 +135,15 @@ def test_run_with_remapping_and_shadow_cache(tmp_path, monkeypatch):
     assert sum("flush" in c for c in docker.commands) == 2 * 3    # two windows, three servers
 
     assert "Shadow cache" in (run_dir / "report.html").read_text()
-    assert sorted(p.name for p in (tmp_path / "pcaps").iterdir()) == ["benign.pcap", "tunnel.pcap"]
+    assert "replayed as recorded" not in (run_dir / "run.json").read_text()
 
 
 def test_run_with_everything_switched_off(tmp_path, monkeypatch):
-    docker, run_dir, lines = run(tmp_path, monkeypatch, remap={"enabled": False}, shadow_cache={"enabled": False},
-                                 flush_all_caches=False)
+    docker, run_dir, lines = run(tmp_path, monkeypatch, shadow_cache={"enabled": False}, flush_all_caches=False)
     assert "benign.pcap" in docker.replayed and "tunnel.pcap" in docker.replayed
     assert {e["network"]["query-ip"] for e in lines} == set(CLIENTS)
     assert not (run_dir / "network_model.json").exists()
+    assert "replayed as recorded" in (run_dir / "run.json").read_text()
     stats, detectors = window(run_dir, "tunnel_replay")
     assert not {"cached_queries", "paxson_cached_filtered", "paxson_bound_ablation"} & set(stats)
     assert not {"cache_ablation", "cached_lines_withheld"} & set(detectors["MarkAll"])

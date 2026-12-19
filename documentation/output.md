@@ -7,7 +7,7 @@ results/<name>_<timestamp>/
 ├── run.json              # run state, updated live: phase, progress, status and detector summary per window
 ├── run.log               # console log of the run
 ├── collector_config.yml  # the collector configuration of the run (interface, transform thresholds)
-├── network_model.json    # how the pcaps were rewritten into the network model (with network_model.remap)
+├── network_model.json    # how the replayed pcaps were rewritten into the network model, if they were
 ├── metrics.jsonl         # live metrics every 2 s: DNS rates, response codes, top domains, record types, transfer progress, CPU/memory
 ├── control.json          # requests from the dashboard (skip configuration, stop run), if any
 ├── exfil-server.log      # DNSExfiltrator server output of the run (copied at the end), if any
@@ -33,14 +33,17 @@ A run that fails or is interrupted after setup still gets `run.json` with status
 
 ### network_model.json
 
+A list with the manifest of every replayed pcap that [`scripts/pcap_remap.py`](network-model.md#remapping) rewrote. Missing if none was.
+
 | Field | Content |
 | --- | --- |
+| `file` | The replayed pcap |
 | `seed`, `host_selection`, `fixed_host` | The settings used |
 | `client_network`, `resolver`, `tunnel_client` | The model's addresses |
 | `benign_host` | Recorded address of the benign client that shares the tunnel client's address |
 | `tunnel_window_seconds` | Longest tunnel window; clients active for less time were not eligible |
-| `warnings`, `error` | What to keep in mind; why the run was aborted, if it was |
-| `pcaps` | Per pcap: `status` (`rewritten`, `accepted`, or `excluded` with `reasons`), number of clients and servers, `map` (recorded address → address in the model), `client_statistics` with the exclusion reasons per client, `skipped_packets`, and `validation` (packets, queries, answered queries, queries unanswered in the recording) |
+| `warnings` | What to keep in mind |
+| `pcaps` | One entry, the recorded pcap: `status`, number of clients and servers, `map` (recorded address → address in the model), `client_statistics` with the minutes each client is active and why it was excluded as benign host, `skipped_packets`, and `validation` (packets, queries, answered queries, queries unanswered in the recording) |
 
 The file contains the recorded client addresses; keep that in mind before sharing a run directory.
 

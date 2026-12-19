@@ -36,12 +36,11 @@ TunFrame/
 │   ├── dns-collector/             # Collector config; logs/ holds dnslogs.json
 │   └── pcap-replayer/             # tcpreplay and tcpdump image; its entrypoint sets up replay0 and the collector's interface
 ├── documentation/                 # This documentation
-├── tools/
-│   └── pcap_remap.py              # Rewrites pcaps into the network model; checks whether a pcap fits
 ├── tests/                         # pytest suite (no Docker needed)
 └── scripts/
     ├── dashboard.py               # Live dashboard (http://127.0.0.1:8050)
     ├── dashboard_static/          # Dashboard page, styles and charts
+    ├── pcap_remap.py              # Rewrites recorded pcaps into the network model, before a run
     ├── install_detectors.py       # Installs the packages the detectors declare
     └── validate_paxson_bound.py   # Paxson bound vs. known payload of DNSExfiltrator windows
 ```
@@ -71,7 +70,7 @@ The suite runs without Docker. Run it after every change to `main.py`, `detectio
 | `test_data_channels.py` | Bytes per data channel and the downlink (C2) Paxson bound per window and detector |
 | `test_capture.py` | Merging the per-interface traffic captures (`detection/capture.py`) |
 | `test_collector_setup.py` | The collector's interfaces: entrypoint of the replayer (with a fake `ip`), compose file |
-| `test_pcap_remap.py` | Roles, exclusions, host selection, address allocation, rewriting and its checks |
+| `test_pcap_remap.py` | Roles, exclusions, host selection, address allocation, rewriting and its checks, command line |
 | `test_shadow_cache.py` | Shadow cache rules, validation against BIND's query log, cache filter, paired ablation |
 | `test_reproducibility.py` | Same results as before the network model when it is switched off (`tests/data/before_network_model.json`) |
 | `test_network_model_run.py` | A whole run of `main.py` with Docker mocked: remapping, shadow cache, manifest, no duplicates |

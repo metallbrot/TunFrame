@@ -1,4 +1,4 @@
-"""Rewriting recorded pcaps into the network model (tools/pcap_remap.py)."""
+"""Rewriting recorded pcaps into the network model (scripts/pcap_remap.py)."""
 import ipaddress
 import json
 import shutil
@@ -6,10 +6,10 @@ import shutil
 import pytest
 
 import main
-from config.network_model import CLIENT_NETWORK, RESOLVER_IP, TUNNEL_CLIENT_IP, NetworkModel
+from config.network_model import CLIENT_NETWORK, RESOLVER_IP, TUNNEL_CLIENT_IP
 from detection.capture import read_packets
+from scripts import pcap_remap as pr
 from tests.pcaps import frame, lookup, stub_traffic, write_pcap
-from tools import pcap_remap as pr
 
 CLIENTS = [f"192.168.1.{n}" for n in range(10, 20)]
 needs_tcprewrite = pytest.mark.skipif(not shutil.which("tcprewrite"), reason="tcprewrite is not installed")
@@ -62,6 +62,14 @@ def test_resolver_upstream_capture_excluded_but_not_a_stub_that_digs(tmp_path):
     assert pr.pcap_problems(analysed(tmp_path, stub)) == []
 
 
+def test_host_that_probes_the_root_servers_behind_a_firewall_is_a_stub(tmp_path):
+    """An ordinary laptop: its own resolver answers it, nothing it sends to the 13 root servers is answered."""
+    probes = [p for i in range(260) for p in lookup(i, CLIENTS[0], f"198.51.100.{i % 13}", "a.com", i, answered=False)]
+    usual = [p for i in range(20) for p in lookup(i, CLIENTS[0], "10.0.0.53", "b.com", 1000 + i)]
+    assert pr.pcap_problems(analysed(tmp_path, probes + usual)) == []
+    assert "behind a resolver" in pr.pcap_problems(analysed(tmp_path, probes))[0]   # only queries: they have to do
+
+
 def test_pcap_without_dns_is_excluded(tmp_path):
     assert pr.pcap_problems(analysed(tmp_path, [(0, frame("10.0.0.1", "10.0.0.2", 1234, 80, b"x"))])) == \
         ["no DNS queries over IPv4"]
@@ -100,36 +108,35 @@ def test_exclusion_reasons():
 
 def test_iqr_never_picks_an_outlier_and_is_reproducible():
     table = {bytes([10, 0, 0, n]): stats(query_rate_per_min=float(n), distinct_domains=n) for n in range(1, 21)}
-    picks = {seed: pr.select_host(table, {}, NetworkModel(seed=seed))[0] for seed in range(30)}
+    picks = {seed: pr.select_host(table, {}, seed)[0] for seed in range(30)}
     assert all(6 <= ip[3] <= 15 for ip in picks.values())
     assert len(set(picks.values())) > 1
-    assert picks == {seed: pr.select_host(dict(reversed(table.items())), {}, NetworkModel(seed=seed))[0] for seed in range(30)}
+    assert picks == {seed: pr.select_host(dict(reversed(table.items())), {}, seed)[0] for seed in range(30)}
 
 
 def test_iqr_relaxes_with_a_warning_when_nobody_is_average():
     table = {b"\x0a\0\0\x01": stats(query_rate_per_min=1.0, coverage=0.9), b"\x0a\0\0\x02": stats(query_rate_per_min=9.0, coverage=0.1)}
-    host, warnings = pr.select_host(table, {}, NetworkModel())
+    host, warnings = pr.select_host(table, {})
     assert host in table and "interquartile" in warnings[0]
 
 
 def test_single_client_is_chosen_with_a_warning():
-    host, warnings = pr.select_host({b"\x0a\0\0\x01": stats()}, {b"\x0a\0\0\x01": ["PTR"]}, NetworkModel())
+    host, warnings = pr.select_host({b"\x0a\0\0\x01": stats()}, {b"\x0a\0\0\x01": ["PTR"]})
     assert host == b"\x0a\0\0\x01" and "one client" in warnings[0]
 
 
 def test_fixed_host_must_exist_and_warns_if_excluded():
     table = {bytes([10, 0, 0, n]): stats() for n in (1, 2)}
-    fixed = NetworkModel(host_selection="fixed", fixed_host="10.0.0.2")
-    assert pr.select_host(table, {bytes([10, 0, 0, 2]): ["busy"]}, fixed) == \
-        (bytes([10, 0, 0, 2]), ["fixed_host 10.0.0.2 would be excluded: busy"])
+    assert pr.select_host(table, {bytes([10, 0, 0, 2]): ["busy"]}, 42, "fixed", "10.0.0.2") == \
+        (bytes([10, 0, 0, 2]), ["--fixed-host 10.0.0.2 would be excluded: busy"])
     with pytest.raises(pr.RemapError):
-        pr.select_host(table, {}, NetworkModel(host_selection="fixed", fixed_host="10.0.0.9"))
+        pr.select_host(table, {}, 42, "fixed", "10.0.0.9")
 
 
 def test_no_eligible_client_is_an_error():
     table = {bytes([10, 0, 0, n]): stats() for n in (1, 2)}
     with pytest.raises(pr.RemapError, match="all are excluded"):
-        pr.select_host(table, {c: ["x"] for c in table}, NetworkModel(host_selection="random"))
+        pr.select_host(table, {c: ["x"] for c in table}, selection="random")
 
 
 # --- addresses ---------------------------------------------------------------------------------
@@ -170,10 +177,6 @@ def test_map_validation_rejects_collisions_and_foreign_addresses(tmp_path):
 
 # --- a whole run -------------------------------------------------------------------------------
 
-def remap(tmp_path, benign=None, tunnels=(), model=NetworkModel(), **kwargs):
-    return pr.remap_run(benign, list(tunnels), tmp_path, tmp_path / "work", model, **kwargs)
-
-
 def packets_of(path):
     return [pr.parse_packet(data) for _, _, data, _ in read_packets(path)]
 
@@ -186,8 +189,8 @@ def test_run_is_rewritten_into_the_model(tmp_path):
     # The tunnel pcap has a second host, and its tunnel client has the address of a benign client.
     write_pcap(tmp_path / "tunnel.pcap", lookup(0, CLIENTS[3], "10.0.0.53", "x1.tunnel.com", 1)
                + [p for i in range(5) for p in lookup(i, "192.168.1.99", "10.0.0.53", "y.org", 10 + i)])
-    tunnel = pr.Replay("tunnel.pcap", None, ("tunnel.com",))
-    rewritten, manifest = remap(tmp_path, pr.Replay("benign.pcap"), [tunnel], window_seconds=60)
+    benign, tunnel = pr.Replay(tmp_path / "benign.pcap"), pr.Replay(tmp_path / "tunnel.pcap", None, ("tunnel.com",))
+    manifest = pr.remap_run(benign, [tunnel], window_seconds=60)
 
     entries = {e["kind"]: e for e in manifest["pcaps"]}
     assert entries["tunnel"]["map"][CLIENTS[3]] == TUNNEL_CLIENT_IP
@@ -199,15 +202,17 @@ def test_run_is_rewritten_into_the_model(tmp_path):
     others = [a for e in entries.values() for a in e["map"].values() if a not in (RESOLVER_IP, TUNNEL_CLIENT_IP)]
     assert len(others) == len(set(others)) == 10   # 9 benign clients and the tunnel pcap's second host
 
-    for (kind, pcap), path in rewritten.items():
-        packets = packets_of(tmp_path / path)
-        assert {pr.ip_text(a) for p in packets for a in (p.src, p.dst)} == set(entries[kind]["map"].values())
+    for kind, entry in entries.items():
+        packets = packets_of(tmp_path / f"{kind}__remapped.pcap")
+        assert {pr.ip_text(a) for p in packets for a in (p.src, p.dst)} == set(entry["map"].values())
+        assert json.loads((tmp_path / f"{kind}__remapped.json").read_text())["pcaps"] == [entry]
     recorded = [p.dns for p in packets_of(tmp_path / "benign.pcap") if not isinstance(p, str)]
-    assert [p.dns for p in packets_of(tmp_path / rewritten[("benign", "benign.pcap")])] == recorded
-    assert [f.name for f in (tmp_path / "work").iterdir() if "source" in f.name] == []
+    assert [p.dns for p in packets_of(benign.output)] == recorded
+    assert sorted(f.name for f in tmp_path.iterdir()) == [
+        "benign.pcap", "benign__remapped.json", "benign__remapped.pcap",
+        "tunnel.pcap", "tunnel__remapped.json", "tunnel__remapped.pcap"]
 
-    again, same = remap(tmp_path, pr.Replay("benign.pcap"), [tunnel], window_seconds=60)
-    assert json.dumps(same) == json.dumps(manifest)
+    assert json.dumps(pr.remap_run(benign, [tunnel], window_seconds=60)) == json.dumps(manifest)
 
 
 @needs_tcprewrite
@@ -236,7 +241,7 @@ def test_validation_finds_a_missing_packet(tmp_path):
 def test_excluded_pcap_leaves_its_reason_in_the_manifest(tmp_path):
     write_pcap(tmp_path / "b.pcap", stub_traffic(CLIENTS[:2]) + lookup(0, "10.0.0.53", "9.9.9.9", "a.com", 2))
     with pytest.raises(pr.RemapError, match="tshark -r b.pcap") as error:
-        remap(tmp_path, pr.Replay("b.pcap"))
+        pr.remap_run(pr.Replay(tmp_path / "b.pcap"), [])
     [entry] = error.value.manifest["pcaps"]
     assert entry["status"] == "excluded" and "forwarder: 10.0.0.53" in entry["reasons"][0]
 
@@ -245,52 +250,53 @@ def test_missing_tcprewrite_is_named(tmp_path, monkeypatch):
     write_pcap(tmp_path / "b.pcap", stub_traffic(CLIENTS[:2]))
     monkeypatch.setattr(pr.shutil, "which", lambda name: None)
     with pytest.raises(pr.RemapError, match="tcprewrite not found"):
-        remap(tmp_path, pr.Replay("b.pcap"))
+        pr.remap_run(pr.Replay(tmp_path / "b.pcap"), [])
+    assert [f.name for f in tmp_path.iterdir()] == ["b.pcap"]
+
+
+def test_warns_if_the_host_is_silent_during_the_window(tmp_path):
+    early, late = stub_traffic(CLIENTS[:1], minutes=2), lookup(3000, CLIENTS[1], "10.0.0.53", "a.com", 9000)
+    replay = pr.Replay(write_pcap(tmp_path / "b.pcap", early + late))
+    for host, warned in ((CLIENTS[0], False), (CLIENTS[1], True)):
+        manifest = pr.remap_run(replay, [], selection="fixed", fixed_host=host, window_seconds=60, write=False)
+        assert any("first query 50 minutes" in w for w in manifest["warnings"]) == warned
+
+
+# --- command line ------------------------------------------------------------------------------
+
+def test_check_writes_nothing(tmp_path, capsys):
+    path = write_pcap(tmp_path / "b.pcap", stub_traffic(CLIENTS))
+    assert pr.main(["--benign", str(path), "--check", "--window", "1m"]) == 0
+    assert "becomes 172.16.40.40 (active from minute 0" in capsys.readouterr().out
+    assert [f.name for f in tmp_path.iterdir()] == ["b.pcap"]
+
+
+@needs_tcprewrite
+def test_command_line_rewrites_and_names_the_files(tmp_path, capsys):
+    benign = write_pcap(tmp_path / "b.pcap", stub_traffic(CLIENTS))
+    tunnel = write_pcap(tmp_path / "t.pcap", lookup(0, "10.1.1.1", "10.0.0.53", "x.tunnel.com", 1))
+    assert pr.main(["--benign", str(benign), "--tunnel", str(tunnel), "Tunnel.com."]) == 0
+    assert "Use in config.yaml: t__remapped.pcap, b__remapped.pcap" in capsys.readouterr().out
+    assert json.loads((tmp_path / "t__remapped.json").read_text())["pcaps"][0]["tunneling_domains"] == ["tunnel.com"]
+    assert pr.main(["--benign", str(tmp_path / "b__remapped.pcap")]) == 1
+    assert "already rewritten" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("args", [[], ["--tunnel", "t.pcap"], ["--benign", "missing.pcap"]])
+def test_command_line_errors(args, capsys):
+    with pytest.raises(SystemExit):
+        pr.main(args)
 
 
 # --- main.py -----------------------------------------------------------------------------------
 
-def run_config(tmp_path, enabled=True):
-    return {"traffic": {"pcap_path": str(tmp_path), "benign": {"enabled": True, "pcap": "benign.pcap"}},
-            "network_model": {"remap": {"enabled": enabled}}}
-
-
 @needs_tcprewrite
-def test_main_replays_the_rewritten_pcap_and_deletes_it(tmp_path, results_dir, monkeypatch):
-    write_pcap(tmp_path / "benign.pcap", stub_traffic(CLIENTS))
-    cfg = run_config(tmp_path)
-    monkeypatch.setattr(main, "NETWORK_MODEL", NetworkModel())
-    report = main.start_run_report(cfg)
-    main.remap_pcaps(cfg, [], [60], report)
-    name = main.replayed_pcap("benign", "benign.pcap")
-    assert name.startswith(main.REMAP_DIR + "/") and (tmp_path / name).is_file()
-    assert json.loads((report.dir / "network_model.json").read_text())["pcaps"][0]["status"] == "rewritten"
-    segment = main.prepare_wartime_segment("benign", name, 10, tmp_path)
-    if shutil.which("editcap"):   # the segment goes next to the rewritten pcap, so it is deleted with it
-        assert segment.startswith(main.REMAP_DIR + "/") and len(packets_of(tmp_path / segment)) == \
-            len(packets_of(tmp_path / name)) - 10
-    main.clear_remapped(cfg)
-    assert sorted(p.name for p in tmp_path.glob("*.pcap")) == ["benign.pcap"]
-    assert not (tmp_path / main.REMAP_DIR).exists()
-    assert main.replayed_pcap("benign", "benign.pcap") == "benign.pcap"
-
-
-def test_without_remapping_the_recorded_pcap_is_replayed(tmp_path, results_dir, monkeypatch):
-    write_pcap(tmp_path / "benign.pcap", stub_traffic(CLIENTS))
-    cfg = run_config(tmp_path, enabled=False)
-    monkeypatch.setattr(main, "NETWORK_MODEL", NetworkModel(remap=False))
-    report = main.start_run_report(cfg)
-    main.remap_pcaps(cfg, [], [60], report)
-    assert main.replayed_pcap("benign", "benign.pcap") == "benign.pcap"
-    assert not (report.dir / "network_model.json").exists() and not (tmp_path / main.REMAP_DIR).exists()
-
-
-def test_excluded_pcap_ends_setup_with_a_manifest(tmp_path, results_dir, monkeypatch):
-    write_pcap(tmp_path / "benign.pcap", stub_traffic(CLIENTS[:1]) + lookup(0, "10.0.0.53", "9.9.9.9", "a.com", 2))
-    cfg = run_config(tmp_path)
-    monkeypatch.setattr(main, "NETWORK_MODEL", NetworkModel())
-    report = main.start_run_report(cfg)
-    with pytest.raises(ValueError, match="forwarder"):
-        main.remap_pcaps(cfg, [], [60], report)
-    manifest = json.loads((report.dir / "network_model.json").read_text())
-    assert manifest["pcaps"][0]["status"] == "excluded" and "forwarder" in manifest["error"]
+def test_main_stores_the_manifests_and_warns_about_recorded_pcaps(tmp_path, results_dir):
+    benign = write_pcap(tmp_path / "benign.pcap", stub_traffic(CLIENTS))
+    pr.remap_run(pr.Replay(benign), [])
+    for pcap, rewritten in (("benign__remapped.pcap", True), ("benign.pcap", False)):
+        cfg = {"traffic": {"pcap_path": str(tmp_path), "benign": {"enabled": True, "pcap": pcap}}}
+        report = main.start_run_report(cfg)
+        main.save_network_manifest(cfg, [], report)
+        assert (report.dir / "network_model.json").exists() == rewritten
+        assert ("replayed as recorded" in (report.dir / "run.json").read_text()) == (not rewritten)

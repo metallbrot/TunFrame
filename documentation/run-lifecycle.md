@@ -16,12 +16,10 @@ Every phase between setup and evaluation is optional. Each window after peacetim
 2. creates the run directory (see [Output](output.md)),
 3. loads the detectors and the global allowlist (a missing detector or allowlist aborts the run here, before any container is touched). Detectors whose [required packages](detectors.md#requirements) are not installed are skipped with a warning in the console and on the dashboard, and the console asks whether to continue without them. Anything but `y` (or no interactive console, or no detector left) aborts the run with status `failed`,
 4. checks that the replayed pcaps exist (`traffic.benign.pcap` with `benign.enabled`, every tunnel pcap with `tunnel.replay`); a missing one is reported as a warning in the console and on the dashboard, and the console asks whether to continue anyway. Anything but `y` (or no interactive console) aborts the run with status `failed`,
-5. rewrites the pcaps into the [network model](network-model.md#remapping) and writes `network_model.json` (with `network_model.remap.enabled`). A pcap that does not fit the model aborts the run with the reason,
+5. copies the manifests of the replayed pcaps into the run directory (`network_model.json`). `main.py` replays the configured files as they are; a pcap that [`scripts/pcap_remap.py`](network-model.md#remapping) has not rewritten gets a warning,
 6. stops all containers, clears the collector log and the DNSExfiltrator server and client logs,
 7. generates the BIND configurations (see [Architecture](architecture.md#the-simulated-dns-hierarchy)),
 8. starts the `essential` Docker profile, copies the collector configuration in use into the run directory (`collector_config.yml`) and starts the live monitoring.
-
-The rewritten pcaps are deleted at the end of the run.
 
 ## 2. Peacetime (optional)
 

@@ -11,12 +11,8 @@ detectors:
 
 # Company network: stub clients in 172.16.0.0/16, one internal resolver, monitor on the link between
 # them (documentation/network-model.md). Set every switch to false for the behaviour before it existed.
+# Recorded pcaps are fitted into it beforehand: python3 scripts/pcap_remap.py --benign ... --tunnel ...
 network_model:
-  remap:
-    enabled: true              # rewrite the replayed pcaps to this network (needs tcprewrite on the host)
-    seed: 42                   # client addresses and host selection
-    host_selection: iqr        # benign host that shares the tunnel client's address: iqr | random | fixed
-    fixed_host: ""             # host_selection: fixed - its address as recorded in the benign pcap
   shadow_cache:
     enabled: true              # mark every query a caching resolver would have answered from its cache
     validate_live: true        # compare the marks with the queries BIND really forwarded (DNSExfiltrator)

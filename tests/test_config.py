@@ -320,7 +320,7 @@ def test_missing_pcaps_named_per_replay_window():
 
 def test_network_model_defaults():
     assert parse_network_model({}) == NetworkModel(
-        remap=True, seed=42, host_selection='iqr', fixed_host='', shadow_cache=True, validate_live=True,
+        shadow_cache=True, validate_live=True,
         flush_all_caches=True, cache_filter='per_detector')
 
 
@@ -328,8 +328,7 @@ def test_example_config_lists_every_network_model_key_with_its_default():
     cfg = main.load_config(main.PROJECT_ROOT / 'example_config.yaml')
     assert parse_network_model(cfg) == parse_network_model({})
     block = cfg['network_model']
-    assert set(block) == {'remap', 'shadow_cache', 'flush_all_caches'}
-    assert set(block['remap']) == {'enabled', 'seed', 'host_selection', 'fixed_host'}
+    assert set(block) == {'shadow_cache', 'flush_all_caches'}
     assert set(block['shadow_cache']) == {'enabled', 'validate_live'}
     assert 'cache_filter' in cfg['detectors']
 
@@ -342,14 +341,7 @@ def test_no_cache_filter_without_a_shadow_cache():
 
 @pytest.mark.parametrize('cfg', [
     {'network_model': []},
-    {'network_model': {'remapping': {}}},
-    {'network_model': {'remap': {'sed': 1}}},
-    {'network_model': {'remap': {'enabled': 'yes'}}},
-    {'network_model': {'remap': {'seed': 1.5}}},
-    {'network_model': {'remap': {'seed': True}}},
-    {'network_model': {'remap': {'host_selection': 'median'}}},
-    {'network_model': {'remap': {'host_selection': 'fixed'}}},                                # no host
-    {'network_model': {'remap': {'host_selection': 'fixed', 'fixed_host': '10.0.0.300'}}},
+    {'network_model': {'remap': {}}},   # scripts/pcap_remap.py has its own options
     {'network_model': {'shadow_cache': {'validate_live': 1}}},
     {'network_model': {'flush_all_caches': 'no'}},
     {'detectors': {'cache_filter': 'paxson'}},

@@ -20,14 +20,10 @@ All settings are in `config.yaml` in the project root (not versioned); [`example
 
 ## Network model
 
-The modelled company network, see [Network model](network-model.md).
+The modelled company network, see [Network model](network-model.md). Recorded pcaps are fitted into it before the run with [`scripts/pcap_remap.py`](network-model.md#remapping), which has its own options; put the rewritten files into `traffic`.
 
 | Key | Type | Description | Default |
 | --- | --- | --- | --- |
-| `network_model.remap.enabled` | bool | Rewrite the replayed pcaps to the model's addresses (needs `tcprewrite` on the host). A pcap that was not recorded between stub clients and their resolver aborts the run (see [Which pcaps fit](network-model.md#which-pcaps-fit)). `false`: replay them as recorded | `true` |
-| `network_model.remap.seed` | int | Seed for the client addresses and the choice of the benign host | `42` |
-| `network_model.remap.host_selection` | string | The benign client that shares its address with the tunnel client: `iqr` (an ordinary one), `random` (any that is not excluded) or `fixed` (see [The benign host](network-model.md#the-benign-host)) | `iqr` |
-| `network_model.remap.fixed_host` | IPv4 | With `fixed`: the client's address as recorded in the benign pcap | none |
 | `network_model.shadow_cache.enabled` | bool | Mark every query a caching resolver would have answered itself (`tunframe.cached`) and evaluate each window with and without the cache filter. `false`: no marks, no cache filter | `true` |
 | `network_model.shadow_cache.validate_live` | bool | Compare the marks with the queries BIND really forwarded, in DNSExfiltrator windows. Needs `shadow_cache.enabled` | `true` |
 | `network_model.flush_all_caches` | bool | Empty every BIND cache and the shadow cache before each window. `false`: only the domains of a DNSExfiltrator configuration, before its window | `true` |
@@ -37,11 +33,6 @@ detectors:
   cache_filter: per_detector
 
 network_model:
-  remap:
-    enabled: true
-    seed: 42
-    host_selection: iqr
-    fixed_host: ""
   shadow_cache:
     enabled: true
     validate_live: true
@@ -207,8 +198,7 @@ The run aborts before any container starts when
 - the global allowlist file does not exist,
 - a pcap name (`traffic.benign.pcap`, `traffic.tunnel.pcap`, an entry of `traffic.tunnel.pcaps`) is not a file name or relative path inside `traffic.pcap_path` (absolute, containing `..`, starting with `-`, or with control characters), a `pps` is not a number ≥ 0, or an `expansion_factor` is not a number > 0,
 - `rules.block_after` is not an integer ≥ 0, `rules.predetector.mode` is not `off`, `predetector` or `detector`, or `rules.predetector.alarm_on` is not a non-empty list of known features,
-- `network_model` has an unknown key, a switch is not `true` or `false`, the seed is not an integer, `host_selection` or `detectors.cache_filter` is none of the allowed values, or `host_selection: fixed` has no IPv4 address in `fixed_host`,
-- `network_model.remap` is enabled and a replayed pcap does not fit the model, no benign client can host the tunnel, `tcprewrite` is missing, or the disk has too little space for the rewritten copy,
+- `network_model` has an unknown key, a switch is not `true` or `false`, or `detectors.cache_filter` is none of the allowed values,
 - `metrics.paxson.compressors` is empty or names an unknown compressor, or the letter case of a DNSExfiltrator configuration cannot be decided for the Paxson bound (unknown encoding).
 
 The keys `traffic.tunnel.tunnel_server_ip` (no longer needed: the DNSExfiltrator domains always go to the server container, `192.168.4.4`), `traffic.wildcard` (wildcard pcaps are no longer supported; merge such traffic into the benign pcap), `traffic.tunnel.docker`, `traffic.tunnel.toolname` and `allowlist.local_allowlist_dir` are ignored with a warning. Any other key that TunFrame does not read (usually a typo such as `timing.wartime_duraton`) is ignored with a warning too, so check the start of the console log.

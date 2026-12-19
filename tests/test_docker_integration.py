@@ -16,11 +16,10 @@ import pytest
 
 import main
 from config.dns_config_generator import generate_all_configs
-from config.network_model import NetworkModel
 from detection.detector_base.readfile import log_end_offset
 from detection.wire import wire_of
 from tests.pcaps import stub_traffic, write_pcap
-from tools.pcap_remap import Replay, remap_run
+from scripts.pcap_remap import Replay, remap_run
 
 pytestmark = [pytest.mark.skipif(os.environ.get("TUNFRAME_DOCKER_TESTS") != "1", reason="set TUNFRAME_DOCKER_TESTS=1"),
               pytest.mark.skipif(not shutil.which("tcprewrite"), reason="tcprewrite is not installed")]
@@ -38,7 +37,7 @@ def environment(tmp_path_factory):
         pytest.fail(f"TunFrame containers are running: {sorted(running & set(main.MONITORED_CONTAINERS))}")
     pcaps = tmp_path_factory.mktemp("pcaps").resolve()
     write_pcap(pcaps / "benign.pcap", stub_traffic([f"192.168.1.{n}" for n in range(10, 20)], minutes=2))
-    rewritten, _ = remap_run(Replay("benign.pcap"), [], pcaps, pcaps / "work", NetworkModel())
+    remap_run(Replay(pcaps / "benign.pcap"), [])
     main.write_docker_env(pcaps)
     generate_all_configs(["tunnel.com"], main.DNSEXFIL_SERVER_IP, "1.1.1.1", main.CONFIG_TEMPLATE_DIR, main.DOCKER_PATH,
                          log_root_queries=True)
@@ -47,7 +46,7 @@ def environment(tmp_path_factory):
     try:
         main.compose_up("essential")
         time.sleep(5)
-        yield pcaps, rewritten[("benign", "benign.pcap")]
+        yield pcaps, "benign__remapped.pcap"
     finally:
         main.compose_down()
 
