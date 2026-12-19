@@ -1,0 +1,653 @@
+"""Rewrite recorded pcaps as if every client had asked TunFrame's resolver.
+
+TunFrame models a company network: stub clients in 172.16.0.0/16, one internal
+recursive resolver (172.16.0.2) and a passive monitor on the link between them.
+A recorded pcap has its own clients and servers. ``remap_run()`` maps them into
+the model for one run (documentation/network-model.md):
+
+1. every address gets a role (server, client, forwarder); a pcap recorded
+   behind a resolver does not fit the vantage point and is rejected,
+2. one benign client, chosen by seed, gets the tunnel client's address, so the
+   tunnel hides in the traffic of an ordinary host,
+3. every other client gets its own address, every server becomes the resolver,
+4. ``tcprewrite`` rewrites the addresses; the result is checked packet by packet.
+
+Names, payloads, TTLs and timestamps stay as recorded. Ground truth is never an
+address: tunnels are identified by their registered domain only.
+
+Check whether a pcap can be used (no file is written)::
+
+    python3 tools/pcap_remap.py pcaps/benign.pcap [--pps N] [--window 10m] [--seed N]
+"""
+import argparse
+import hashlib
+import ipaddress
+import json
+import math
+import shutil
+import struct
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config.network_model import (  # noqa: E402
+    CLIENT_NETWORK, GATEWAY_IP, RESOLVER_IP, TUNNEL_CLIENT_IP, NetworkModel)
+from detection.capture import MAGIC_US, read_packets  # noqa: E402
+from detection.detector_base.feature_extraction import registered_domain  # noqa: E402
+from detection.wire import WireError, name_text, read_name  # noqa: E402
+
+BUCKET_NS = 60 * 1_000_000_000      # statistics window: one minute
+# A client is the upstream side of a resolver if it asks more than MAX_SERVERS servers and its
+# STUB_SERVERS busiest ones (resolv.conf allows three) answer for less than MIN_STUB_SHARE of its
+# queries. A stub that runs an occasional `dig @server` keeps almost everything on its own resolver.
+MAX_SERVERS, STUB_SERVERS, MIN_STUB_SHARE = 10, 3, 0.9
+TOP_RATE_SHARE = 0.05               # busiest clients that are never chosen
+MAX_PTR_SHARE, MAX_MX_SHARE = 0.5, 0.1   # log analysers and scanners; mail servers
+QTYPES = {1: "A", 28: "AAAA", 12: "PTR", 15: "MX", 16: "TXT", 65: "HTTPS"}
+STATISTICS = ("query_rate_per_min", "distinct_domains", "coverage",
+              *(f"share_{name}" for name in (*QTYPES.values(), "other")))
+
+
+class RemapError(ValueError):
+    """A pcap does not fit the network model, or the rewrite is not what the map says.
+
+    ``manifest`` holds what was found out until then, if the run got that far.
+    """
+    manifest = None
+
+
+# --------------------------------------------------------------------------- packets
+
+@dataclass(frozen=True, slots=True)
+class Packet:
+    """The addressing of one IPv4 packet to or from port 53; ``dns`` is the UDP payload (``b""`` for TCP and fragments)."""
+    src: bytes
+    dst: bytes
+    sport: int      # 0 in a later IP fragment
+    dport: int
+    udp: bool
+    dns: bytes
+
+    @property
+    def from_server(self) -> bool:
+        """From port 53. Between two port-53 endpoints the QR bit decides."""
+        if self.sport == 53 and self.dport == 53 and len(self.dns) > 2:
+            return bool(self.dns[2] >> 7)
+        return self.sport == 53
+
+
+def parse_packet(data: bytes):
+    """``Packet`` of an Ethernet frame (VLAN tags allowed), or the reason it is not used as text."""
+    offset, ethertype = 14, data[12:14]
+    while ethertype in (b"\x81\x00", b"\x88\xa8"):
+        ethertype, offset = data[offset + 2:offset + 4], offset + 4
+    if ethertype == b"\x86\xdd":
+        return "ipv6"
+    if ethertype != b"\x08\x00" or len(data) < offset + 20:
+        return "not_ip"
+    header = (data[offset] & 0x0F) * 4
+    proto, fragment = data[offset + 9], struct.unpack_from("!H", data, offset + 6)[0]
+    src, dst = data[offset + 12:offset + 16], data[offset + 16:offset + 20]
+    if proto not in (6, 17):
+        return "not_dns"
+    if fragment & 0x1FFF:
+        return Packet(src, dst, 0, 0, proto == 17, b"")
+    start = offset + header
+    if len(data) < start + 8:
+        return "not_dns"
+    sport, dport = struct.unpack_from("!HH", data, start)
+    if sport != 53 and dport != 53:
+        return "not_dns"
+    payload = data[start + 8:offset + struct.unpack_from("!H", data, offset + 2)[0]] if proto == 17 else b""
+    return Packet(src, dst, sport, dport, proto == 17, payload)
+
+
+def ip_text(raw: bytes) -> str:
+    return ".".join(map(str, raw))
+
+
+def ip_bytes(text: str) -> bytes:
+    return ipaddress.IPv4Address(text).packed
+
+
+# --------------------------------------------------------------------------- analysis
+
+@dataclass
+class ClientStats:
+    queries: int = 0
+    buckets: set = field(default_factory=set)
+    domains: set = field(default_factory=set)
+    qtypes: Counter = field(default_factory=Counter)
+    servers: Counter = field(default_factory=Counter)
+
+
+@dataclass
+class Analysis:
+    """What ``analyse()`` found in one pcap."""
+    path: Path
+    clients: dict                   # address -> ClientStats
+    responders: set                 # addresses that answered from port 53
+    queried: set                    # addresses that were asked
+    skipped: Counter                # packets that are not replayed, by reason
+    packets: int = 0                # packets that are replayed
+    buckets: int = 0                # length in statistics windows
+    seconds: float = 0.0            # length of the replay
+
+    @property
+    def forwarders(self) -> list:
+        return sorted(set(self.clients) & self.responders)
+
+    @property
+    def servers(self) -> set:
+        return (self.responders | self.queried) - set(self.clients)
+
+    def statistics(self, client: bytes) -> dict:
+        s = self.clients[client]
+        active = len(s.buckets)
+        shares = {f"share_{name}": s.qtypes[name] / s.queries for name in (*QTYPES.values(), "other")}
+        return {"queries": s.queries, "active_windows": active,
+                "query_rate_per_min": s.queries / active if active else 0.0,
+                "distinct_domains": len(s.domains), "coverage": active / self.buckets if self.buckets else 0.0,
+                **shares, "distinct_servers": len(s.servers)}
+
+
+def analyse(path, pps=None, domains_of=None) -> Analysis:
+    """Read a pcap once: roles, per-client statistics and what is not replayed.
+
+    Times are replay times: the recorded ones, or with ``pps`` the position of
+    the packet divided by the rate, as tcpreplay sends them.
+
+    Args:
+        path: pcap or pcapng file (Ethernet).
+        pps: Replay rate in packets per second, ``None`` for the original timing.
+        domains_of: Dict that receives ``{client: {registered domain: queries}}``.
+    """
+    result = Analysis(Path(path), {}, set(), set(), Counter())
+    clients, known = result.clients, {}
+    first = last = None
+    for ts, _orig, data, linktype in read_packets(path):
+        if linktype != 1:
+            raise RemapError(f"{Path(path).name}: link type {linktype}; only Ethernet pcaps can be replayed")
+        packet = parse_packet(data)
+        if isinstance(packet, str):
+            result.skipped[packet] += 1
+            continue
+        when = result.packets * 1_000_000_000 // pps if pps else ts
+        when = int(when)
+        result.packets += 1
+        first = when if first is None else min(first, when)
+        last = when if last is None else max(last, when)
+        if not packet.sport:
+            continue   # later fragment: its first one is counted
+        if packet.from_server:
+            result.responders.add(packet.src)
+            continue
+        stats = clients.get(packet.src)
+        if stats is None:
+            stats = clients[packet.src] = ClientStats()
+        result.queried.add(packet.dst)
+        if not packet.udp:
+            continue       # TCP: role only, its segments are not parsed
+        stats.queries += 1
+        stats.buckets.add(when // BUCKET_NS)
+        stats.servers[packet.dst] += 1
+        try:
+            labels, end = read_name(packet.dns, 12)
+            qtype = struct.unpack_from("!H", packet.dns, end)[0]
+        except (WireError, struct.error):
+            stats.qtypes["other"] += 1
+            continue
+        stats.qtypes[QTYPES.get(qtype, "other")] += 1
+        if labels not in known:
+            known[labels] = registered_domain(name_text(labels))
+        if known[labels]:
+            stats.domains.add(known[labels])
+            if domains_of is not None:
+                domains_of.setdefault(packet.src, Counter())[known[labels]] += 1
+    for client in [c for c, s in clients.items() if not s.queries]:
+        clients[client].queries = 1    # TCP only: one client, no statistics to speak of
+        clients[client].qtypes["other"] = 1
+    if first is not None:
+        result.buckets = last // BUCKET_NS - first // BUCKET_NS + 1
+        result.seconds = (last - first) / 1e9
+    return result
+
+
+def upstream_clients(analysis: Analysis) -> dict:
+    """``{client: reason}`` for clients that behave like a resolver asking its upstream servers."""
+    found = {}
+    for client, stats in analysis.clients.items():
+        total = sum(stats.servers.values())
+        if len(stats.servers) <= MAX_SERVERS:
+            continue
+        share = sum(n for _, n in stats.servers.most_common(STUB_SERVERS)) / total
+        if share < MIN_STUB_SHARE:
+            found[client] = (f"{ip_text(client)} asks {len(stats.servers)} servers, only {share:.0%} of its "
+                             f"{total} queries go to the {STUB_SERVERS} busiest")
+    return found
+
+
+def pcap_problems(analysis: Analysis) -> list:
+    """Why the pcap was not recorded between stub clients and their resolver (empty: it was)."""
+    if not analysis.clients:
+        return ["no DNS queries over IPv4"]
+    problems = [f"forwarder: {ip_text(ip)} sends queries and answers from port 53" for ip in analysis.forwarders]
+    problems += [f"recorded behind a resolver: {reason}" for _, reason in sorted(upstream_clients(analysis).items())]
+    return problems
+
+
+# --------------------------------------------------------------------------- host selection
+
+def _order(seed: int, *parts) -> bytes:
+    """Reproducible pseudo-random sort key (SHA-256, so it does not depend on the Python version)."""
+    return hashlib.sha256("|".join(map(str, (seed, *parts))).encode()).digest()
+
+
+def _quartiles(values: list) -> tuple:
+    values = sorted(values)
+
+    def at(q):
+        position = q * (len(values) - 1)
+        low = math.floor(position)
+        return values[low] + (values[min(low + 1, len(values) - 1)] - values[low]) * (position - low)
+    return at(0.25), at(0.75)
+
+
+def excluded_clients(statistics: dict, window_seconds=None) -> dict:
+    """``{client: [reason, ...]}`` for clients that must not become the tunnel's cover.
+
+    Args:
+        statistics: ``{client: Analysis.statistics()}``.
+        window_seconds: Length of the longest tunnel window, ``None`` if unknown.
+    """
+    reasons = defaultdict(list)
+    busiest = sorted(statistics, key=lambda c: (-statistics[c]["query_rate_per_min"], c))
+    for client in busiest[:int(len(busiest) * TOP_RATE_SHARE)]:
+        reasons[client].append(f"query rate in the top {TOP_RATE_SHARE:.0%}")
+    for client, s in statistics.items():
+        active = s["active_windows"] * BUCKET_NS / 1e9
+        if window_seconds and active < window_seconds:
+            reasons[client].append(f"active for {active:.0f} s, shorter than the tunnel window ({window_seconds:.0f} s)")
+        if s["share_PTR"] > MAX_PTR_SHARE:
+            reasons[client].append(f"{s['share_PTR']:.0%} PTR queries")
+        if s["share_MX"] > MAX_MX_SHARE:
+            reasons[client].append(f"{s['share_MX']:.0%} MX queries")
+    return dict(reasons)
+
+
+def select_host(statistics: dict, excluded: dict, model: NetworkModel) -> tuple:
+    """Choose the benign client that shares its address with the tunnel client.
+
+    ``iqr``: by seed among the clients within the interquartile range of every
+    statistic; if none is, among those within the range of the most statistics.
+    ``random``: by seed among all clients that are not excluded. ``fixed``: the
+    configured one. The only client of a pcap is always chosen.
+
+    Returns:
+        tuple: ``(client, warnings)``.
+
+    Raises:
+        RemapError: The fixed host is no client of the pcap, or every client is excluded.
+    """
+    if model.host_selection == "fixed":
+        client = ip_bytes(model.fixed_host)
+        if client not in statistics:
+            raise RemapError(f"network_model.remap.fixed_host {model.fixed_host} sends no query in the benign pcap")
+        return client, [f"fixed_host {model.fixed_host} would be excluded: {'; '.join(excluded[client])}"] \
+            if client in excluded else []
+    if len(statistics) == 1:
+        client = next(iter(statistics))
+        return client, [f"the benign pcap has one client ({ip_text(client)}): it is chosen without a comparison, "
+                        "and one host is no realistic subnet"]
+    eligible = {c: s for c, s in statistics.items() if c not in excluded}
+    if not eligible:
+        raise RemapError("no benign client can cover the tunnel, all are excluded: " + "; ".join(
+            f"{ip_text(c)} ({', '.join(r)})" for c, r in sorted(excluded.items())[:5])
+            + " - choose one with network_model.remap.host_selection: fixed")
+    warnings = []
+    candidates = list(eligible)
+    if model.host_selection == "iqr":
+        ranges = {key: _quartiles([s[key] for s in eligible.values()]) for key in STATISTICS}
+        inside = {c: sum(low <= s[key] <= high for key, (low, high) in ranges.items()) for c, s in eligible.items()}
+        most = max(inside.values())
+        candidates = [c for c in eligible if inside[c] == most]
+        if most < len(STATISTICS):
+            warnings.append(f"no client lies within the interquartile range of all {len(STATISTICS)} statistics; "
+                            f"chosen among the {len(candidates)} within {most} of them")
+    return min(candidates, key=lambda c: _order(model.seed, "host", ip_text(c))), warnings
+
+
+# --------------------------------------------------------------------------- addresses
+
+class AddressAllocator:
+    """Gives every (pcap, client) of a run its own address in ``CLIENT_NETWORK``, reproducibly by seed.
+
+    The same recorded address in two pcaps is two hosts: private addresses
+    repeat between networks.
+    """
+
+    RESERVED = (GATEWAY_IP, RESOLVER_IP, TUNNEL_CLIENT_IP)
+
+    def __init__(self, seed: int):
+        self.seed = seed
+        self._assigned = {}
+        self._used = {ipaddress.ip_address(ip) for ip in self.RESERVED}
+
+    def assign(self, pcap: str, client: bytes) -> str:
+        key = (pcap, client)
+        if key not in self._assigned:
+            hosts = CLIENT_NETWORK.num_addresses - 2   # without the network and the broadcast address
+            if len(self._used) >= hosts:
+                raise RemapError(f"more clients than addresses in {CLIENT_NETWORK}")
+            index = int.from_bytes(_order(self.seed, "address", pcap, ip_text(client))[:8], "big") % hosts
+            while CLIENT_NETWORK[index + 1] in self._used:
+                index = (index + 1) % hosts
+            self._assigned[key] = CLIENT_NETWORK[index + 1]
+            self._used.add(self._assigned[key])
+        return str(self._assigned[key])
+
+
+def address_map(analysis: Analysis, host: bytes, allocator: AddressAllocator, name: str) -> dict:
+    """``{recorded address: address in the model}``: servers -> resolver, ``host`` -> tunnel client, others -> their own."""
+    mapping = {server: RESOLVER_IP for server in analysis.servers}
+    for client in sorted(analysis.clients):
+        mapping[client] = TUNNEL_CLIENT_IP if client == host else allocator.assign(name, client)
+    return {ip_text(a): mapping[a] for a in sorted(mapping)}
+
+
+def read_keeplist(path) -> list:
+    """The networks of the collector's ``keep-queryip-file``."""
+    lines = (line.strip() for line in Path(path).read_text().splitlines())
+    return [ipaddress.ip_network(line, strict=False) for line in lines if line and not line.startswith("#")]
+
+
+def check_map(mapping: dict, analysis: Analysis, keeplist: list) -> None:
+    """The map is one-to-one on clients and stays inside the model.
+
+    Raises:
+        RemapError: Otherwise.
+    """
+    clients = [mapping[ip_text(c)] for c in analysis.clients]
+    if len(set(clients)) != len(clients):
+        raise RemapError("two clients got the same address")
+    if {RESOLVER_IP, GATEWAY_IP} & set(clients):
+        raise RemapError("a client got the address of the resolver or the gateway")
+    if {mapping[ip_text(s)] for s in analysis.servers} != {RESOLVER_IP}:
+        raise RemapError("a server is not mapped to the resolver")
+    for ip in clients:
+        if ipaddress.ip_address(ip) not in CLIENT_NETWORK:
+            raise RemapError(f"{ip} lies outside {CLIENT_NETWORK}")
+        if not any(ipaddress.ip_address(ip) in network for network in keeplist):
+            raise RemapError(f"{ip} would be dropped by the collector's ip_keeplist.txt")
+
+
+# --------------------------------------------------------------------------- rewrite
+
+def write_replayable(analysis: Analysis, target) -> tuple:
+    """Copy the packets the model covers (DNS between a client and a server, IPv4) into a classic pcap.
+
+    Returns:
+        tuple: ``(packets, addresses that occur, skipped packets by reason)``.
+    """
+    clients, servers, seen = set(analysis.clients), analysis.servers, set()
+    skipped, count = Counter(), 0
+    with open(target, "wb") as out:
+        out.write(struct.pack("<IHHiIII", MAGIC_US, 2, 4, 0, 0, 262144, 1))
+        for ts, orig, data, _ in read_packets(analysis.path):
+            packet = parse_packet(data)
+            if isinstance(packet, str):
+                skipped[packet] += 1
+                continue
+            if not ((packet.src in clients and packet.dst in servers)
+                    or (packet.src in servers and packet.dst in clients)):
+                skipped["not_client_to_server"] += 1
+                continue
+            seen.update((packet.src, packet.dst))
+            seconds, ns = divmod(ts, 1_000_000_000)
+            out.write(struct.pack("<IIII", seconds, ns // 1000, len(data), orig))
+            out.write(data)
+            count += 1
+    return count, seen, skipped
+
+
+def tcprewrite(source, target, mapping: dict) -> None:
+    """Rewrite the addresses of ``source`` with ``tcprewrite --pnat`` and recompute the checksums.
+
+    Raises:
+        RemapError: ``tcprewrite`` is missing or fails.
+    """
+    tool = shutil.which("tcprewrite")
+    if not tool:
+        raise RemapError("tcprewrite not found on the host (part of tcpreplay, e.g. `brew install tcpreplay` or "
+                         "`apt install tcpreplay`); network_model.remap.enabled: false replays the pcaps as recorded")
+    pnat = ",".join(f"{old}/32:{new}/32" for old, new in mapping.items())
+    result = subprocess.run([tool, f"--pnat={pnat}", "--fixcsum", f"--infile={source}", f"--outfile={target}"],
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise RemapError(f"tcprewrite failed: {(result.stderr or result.stdout).strip()[-500:]}")
+
+
+class _Answered:
+    """Counts queries and those that get an answer with the same transaction ID and 5-tuple."""
+
+    def __init__(self):
+        self.open, self.queries, self.answered = Counter(), 0, 0
+
+    def add(self, packet: Packet) -> None:
+        if not packet.udp or len(packet.dns) < 12:
+            return
+        txid = packet.dns[:2]
+        if packet.from_server:
+            key = (packet.dst, packet.dport, packet.src, txid)
+            if self.open[key] > 0:
+                self.open[key] -= 1
+                self.answered += 1
+            if not self.open[key]:
+                del self.open[key]
+        else:
+            self.queries += 1
+            self.open[(packet.src, packet.sport, packet.dst, txid)] += 1
+
+
+def validate_rewrite(source, rewritten, mapping: dict, seen: set, keeplist: list) -> dict:
+    """Compare the rewritten pcap with its source packet by packet.
+
+    Only the addresses may differ, they must be the mapped ones, every query
+    that had its answer (transaction ID and 5-tuple) must still have it, and
+    the collector's keeplist must let every client through. Queries without an
+    answer in the recording stay without one; they are counted.
+
+    Raises:
+        RemapError: Otherwise.
+    """
+    expected = {ip_bytes(old): ip_bytes(new) for old, new in mapping.items()}
+    before, after, found, count = _Answered(), _Answered(), set(), 0
+    old_packets, new_packets = read_packets(source), read_packets(rewritten)
+    for ts, _, data, _ in old_packets:
+        row = next(new_packets, None)
+        if row is None:
+            raise RemapError(f"the rewritten pcap ends after {count} packets")
+        old, new = parse_packet(data), parse_packet(row[2])
+        if (isinstance(new, str) or row[0] != ts or (new.src, new.dst) != (expected[old.src], expected[old.dst])
+                or (new.sport, new.dport, new.udp, new.dns) != (old.sport, old.dport, old.udp, old.dns)):
+            raise RemapError(f"packet {count + 1} was not rewritten as mapped")
+        before.add(old)
+        after.add(new)
+        found.update((new.src, new.dst))
+        count += 1
+    if next(new_packets, None) is not None:
+        raise RemapError(f"the rewritten pcap has more than {count} packets")
+    if found != {expected[a] for a in seen}:
+        raise RemapError("the addresses in the rewritten pcap are not those of the map")
+    if after.answered < before.answered:
+        raise RemapError(f"{before.answered - after.answered} queries lost their answer in the rewrite")
+    outside = [ip for ip in map(ip_text, found) if ip != RESOLVER_IP
+               and not any(ipaddress.ip_address(ip) in network for network in keeplist)]
+    if outside:
+        raise RemapError(f"dropped by the collector's ip_keeplist.txt: {', '.join(outside[:5])}")
+    return {"packets": count, "addresses": len(found), "queries": after.queries, "answered_queries": after.answered,
+            "unanswered_in_recording": before.queries - before.answered, "passed": True}
+
+
+# --------------------------------------------------------------------------- one run
+
+@dataclass
+class Replay:
+    """One pcap of the run. ``domains``: the tunnel domains of a tunnel pcap, empty for the benign one."""
+    pcap: str
+    pps: object = None
+    domains: tuple = ()
+
+
+def tunnel_client(analysis: Analysis, domains_of: dict, domains) -> tuple:
+    """The client that asked for the tunnel domains most often, and warnings."""
+    wanted = set(domains)
+    counts = {c: sum(n for d, n in found.items() if d in wanted) for c, found in domains_of.items()}
+    counts = {c: n for c, n in counts.items() if n}
+    if not counts:
+        client = max(analysis.clients, key=lambda c: (analysis.clients[c].queries, c))
+        return client, [f"{analysis.path.name}: no query for {', '.join(sorted(wanted))}; "
+                        f"its busiest client {ip_text(client)} counts as the tunnel client"]
+    client = max(counts, key=lambda c: (counts[c], c))
+    return client, ([f"{analysis.path.name}: {len(counts)} clients ask for the tunnel domains; only the busiest, "
+                     f"{ip_text(client)}, gets the tunnel client's address"] if len(counts) > 1 else [])
+
+
+def _exclusion_hint(analysis: Analysis) -> str:
+    """A command that removes the offending hosts, for pcaps that are fine otherwise."""
+    hosts = sorted({*map(ip_text, analysis.forwarders), *map(ip_text, upstream_clients(analysis))})
+    if not hosts or len(hosts) >= len(analysis.clients):
+        return ""
+    return (f" To use the rest of the pcap, remove these hosts: tshark -r {analysis.path.name} "
+            f"-Y '!(ip.addr in {{{', '.join(hosts)}}})' -F pcap -w {analysis.path.stem}_stubs.pcap")
+
+
+def client_table(analysis: Analysis, statistics: dict, excluded: dict, mapping: dict) -> dict:
+    return {ip_text(c): {"address": mapping.get(ip_text(c)), **{k: round(v, 4) for k, v in statistics[c].items()},
+                         "excluded": excluded.get(c, [])} for c in sorted(statistics)}
+
+
+def remap_run(benign, tunnels: list, pcap_dir, work_dir, model: NetworkModel, window_seconds=None,
+              until_replayed: bool = False, keeplist=None) -> tuple:
+    """Rewrite every pcap of a run into the network model.
+
+    Args:
+        benign: ``Replay`` of the benign pcap or ``None``.
+        tunnels: ``Replay`` per tunnel pcap.
+        pcap_dir: ``traffic.pcap_path`` on the host.
+        work_dir: Directory for the rewritten pcaps (below ``pcap_dir``, so the replayer sees it).
+        model: The validated settings.
+        window_seconds: Longest tunnel window with a fixed length, ``None`` without one.
+        until_replayed: Tunnel replay windows last as long as their pcap, so its length counts too.
+        keeplist: Networks the collector keeps (``read_keeplist()``), default the client network.
+
+    Returns:
+        tuple: ``(rewritten, manifest)``; ``rewritten[("benign" | "tunnel", pcap)]`` is the new path
+        relative to ``pcap_dir``.
+
+    Raises:
+        RemapError: A pcap does not fit the model or the rewrite failed. Its ``manifest`` says why.
+    """
+    pcap_dir, work_dir = Path(pcap_dir), Path(work_dir)
+    keeplist = keeplist or [CLIENT_NETWORK]
+    manifest = {"seed": model.seed, "host_selection": model.host_selection, "fixed_host": model.fixed_host,
+                "client_network": str(CLIENT_NETWORK), "resolver": RESOLVER_IP, "tunnel_client": TUNNEL_CLIENT_IP,
+                "benign_host": None, "tunnel_window_seconds": None, "warnings": [], "pcaps": []}
+    try:
+        return _remap_run(benign, tunnels, pcap_dir, work_dir, model, window_seconds, until_replayed, keeplist,
+                          manifest), manifest
+    except RemapError as e:
+        e.manifest = manifest
+        raise
+
+
+def _remap_run(benign, tunnels, pcap_dir, work_dir, model, window_seconds, until_replayed, keeplist,
+               manifest) -> dict:
+    allocator, jobs, problems, hints = AddressAllocator(model.seed), [], [], ""
+    for kind, replay in [("tunnel", t) for t in tunnels] + ([("benign", benign)] if benign else []):
+        domains_of = {} if kind == "tunnel" else None
+        analysis = analyse(pcap_dir / replay.pcap, replay.pps, domains_of)
+        reasons = pcap_problems(analysis)
+        entry = {"pcap": replay.pcap, "kind": kind, "status": "excluded" if reasons else "accepted", "reasons": reasons,
+                 "clients": len(analysis.clients), "servers": len(analysis.servers),
+                 "replay_seconds": round(analysis.seconds, 1)}
+        manifest["pcaps"].append(entry)
+        jobs.append((kind, replay, analysis, domains_of, entry))
+        if reasons:
+            problems.append(f"{replay.pcap}: {'; '.join(reasons)}.")
+            hints += _exclusion_hint(analysis)
+        if kind == "tunnel" and until_replayed:
+            window_seconds = max(window_seconds or 0, analysis.seconds)
+    manifest["tunnel_window_seconds"] = window_seconds
+    if problems:
+        raise RemapError("pcap excluded, it was not recorded between stub clients and their resolver: "
+                         + " ".join(problems) + hints)
+
+    rewritten = {}
+    for index, (kind, replay, analysis, domains_of, entry) in enumerate(jobs):
+        statistics = {c: analysis.statistics(c) for c in analysis.clients}
+        excluded = excluded_clients(statistics, window_seconds) if kind == "benign" else {}
+        entry["client_statistics"] = client_table(analysis, statistics, excluded, {})   # kept if no host is found
+        if kind == "benign":
+            host, warnings = select_host(statistics, excluded, model)
+            manifest["benign_host"] = ip_text(host)
+        else:
+            host, warnings = tunnel_client(analysis, domains_of, replay.domains)
+            entry["tunneling_domains"] = sorted(replay.domains)
+        manifest["warnings"] += warnings
+        mapping = address_map(analysis, host, allocator, replay.pcap)
+        check_map(mapping, analysis, keeplist)
+        entry.update(host=ip_text(host), map=mapping,
+                     client_statistics=client_table(analysis, statistics, excluded, mapping))
+
+        work_dir.mkdir(parents=True, exist_ok=True)
+        needed, free = 2 * analysis.path.stat().st_size, shutil.disk_usage(work_dir).free
+        if free < needed:
+            raise RemapError(f"{replay.pcap}: the rewrite needs {needed / 1e6:.0f} MB in {work_dir}, "
+                             f"{free / 1e6:.0f} MB are free")
+        target = work_dir / f"{kind}-{index}.pcap"
+        source = work_dir / f"{kind}-{index}.source.pcap"
+        try:
+            _, seen, skipped = write_replayable(analysis, source)
+            tcprewrite(source, target, mapping)
+            entry["validation"] = validate_rewrite(source, target, mapping, seen, keeplist)
+        finally:
+            source.unlink(missing_ok=True)
+        entry.update(status="rewritten", skipped_packets=dict(skipped))
+        rewritten[(kind, replay.pcap)] = str(target.relative_to(pcap_dir))
+    return rewritten
+
+
+def main(argv=None) -> int:
+    from main import parse_duration
+    parser = argparse.ArgumentParser(description="Check whether a benign pcap fits the network model, and which host "
+                                                 "would cover the tunnel. Writes nothing.")
+    parser.add_argument("pcap", type=Path)
+    parser.add_argument("--pps", type=float, help="replay rate (traffic.benign.pps)")
+    parser.add_argument("--window", help="length of the tunnel window, e.g. 10m")
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args(argv)
+    analysis = analyse(args.pcap, args.pps or None)
+    problems = pcap_problems(analysis)
+    result = {"pcap": args.pcap.name, "reasons": problems, "hint": _exclusion_hint(analysis).strip() or None}
+    if not problems:
+        statistics = {c: analysis.statistics(c) for c in analysis.clients}
+        excluded = excluded_clients(statistics, parse_duration(args.window, "--window") if args.window else None)
+        try:
+            host, result["warnings"] = select_host(statistics, excluded, NetworkModel(seed=args.seed))
+            result["benign_host"] = ip_text(host)
+        except RemapError as e:
+            problems = result["reasons"] = [str(e)]
+        result["clients"] = client_table(analysis, statistics, excluded, {})
+    print(json.dumps(result, indent=2))
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
