@@ -21,7 +21,7 @@ CACHE_FILTERS = ("per_detector", "all", "none")
 
 @dataclass(frozen=True)
 class NetworkModel:
-    """Validated settings, see documentation/configuration.md#network_model."""
+    """Validated settings, see documentation/configuration.md#network-model."""
     remap: bool = True
     seed: int = 42
     host_selection: str = "iqr"

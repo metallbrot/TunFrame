@@ -16,12 +16,15 @@ setup → peacetime → benign-only window → tunnel replay window → DNSExfil
 - **DNSExfiltrator configurations** exfiltrate a file live with a modified [DNSExfiltrator](documentation/dnsexfiltrator.md), one window per configuration (baseline, parameter sweeps, attacker profiles), alongside the benign traffic.
 - **Evaluation** reports per window and detector the domain-level confusion matrix, precision, recall, F1, FPR, and the volume that leaked before the first alarm (Exact ULV, DLV and LV for DNSExfiltrator, Paxson ULV, DLV and LV for tunnel replays).
 
+All traffic is presented as that of one company network: stub clients in `172.16.0.0/16`, one internal resolver, and a monitor on the link between them. Replayed pcaps are rewritten to these addresses, the tunnel shares its host with an ordinary benign client, and every query the resolver would have answered from its cache is marked. See [Network model](documentation/network-model.md).
+
 Every phase is optional. A live dashboard follows the run, and every run ends with a static report.
 
 ## Prerequisites
 
 - Python ≥ 3.9
 - Docker with Docker Compose
+- `tcprewrite` (part of tcpreplay: `brew install tcpreplay` or `apt install tcpreplay`) on the host, to fit replayed pcaps into the [network model](documentation/network-model.md); not needed with `network_model.remap.enabled: false`
 - Optional: `editcap` (part of Wireshark) on the host, so later windows continue the benign pcap after the part replayed in peacetime
 
 ## Setup
@@ -35,13 +38,13 @@ cp example_config.yaml config.yaml
 
 Then:
 
-1. Put your pcaps (benign traffic, optionally a tunnel recording) into `pcaps/`.
+1. Put your pcaps (benign traffic, optionally a tunnel recording) into `pcaps/`. They must have been recorded between clients and their resolver; check with `python3 tools/pcap_remap.py pcaps/<file>` (see [Which pcaps fit](documentation/network-model.md#which-pcaps-fit)).
 2. For DNSExfiltrator runs, put the files to exfiltrate into `docker/dnsexfiltrator-client/data/` (e.g. `synthetic_cc_data_100.csv`).
 3. Add your detectors under `detection/detectors/<name>/detector.py` (see [Adding a detector](#adding-a-detector)) and install their packages with `python3 scripts/install_detectors.py`.
 4. Optionally provide a global allowlist, e.g. the Tranco list in `allowlists/`.
 5. Edit `config.yaml` (see [Configuration](documentation/configuration.md)).
 
-**Replay speed:** keep `traffic.benign.pps` and `traffic.tunnel.pps` unset (or `0`), so tcpreplay replays every pcap with its original timing. A fixed packet rate erases the timing of the capture (bursts, pauses, query–response gaps) that timing-based detectors and the Paxson bound measure, and changes how much traffic a window holds, so per-hour figures such as FP / h no longer describe the original traffic. Use `pps` only to speed up a quick functional test, not for results (see [Replay speed](documentation/configuration.md#replay-speed)).
+**Replay speed:** keep `traffic.benign.pps` and `traffic.tunnel.pps` unset (or `0`), so tcpreplay replays every pcap with its original timing. A fixed packet rate erases the timing of the capture (bursts, pauses, query–response gaps) that timing-based detectors and the Paxson bound measure, distorts which queries count as cached, and changes how much traffic a window holds, so per-hour figures such as FP / h no longer describe the original traffic. Use `pps` only to speed up a quick functional test, not for results (see [Replay speed](documentation/configuration.md#replay-speed)).
 
 ## Running
 
@@ -101,6 +104,7 @@ detectors:
 | Page | Contents |
 | --- | --- |
 | [Architecture](documentation/architecture.md) | Docker services, networks, the simulated DNS hierarchy |
+| [Network model](documentation/network-model.md) | The modelled company network: vantage point, pcap remapping, shadow cache, limits |
 | [Run lifecycle](documentation/run-lifecycle.md) | Every phase and window, how windows end, dashboard controls |
 | [Configuration](documentation/configuration.md) | Every `config.yaml` key, validation, examples |
 | [DNSExfiltrator](documentation/dnsexfiltrator.md) | The modified exfiltration tool and how TunFrame drives it |

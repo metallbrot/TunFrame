@@ -5,6 +5,7 @@ Start with the [project README](../README.md) for setup and a first run. These p
 | Page | Contents |
 |---|---|
 | [Architecture](architecture.md) | Docker services, networks, the simulated DNS hierarchy, how traffic is captured |
+| [Network model](network-model.md) | The modelled company network: vantage point, pcap remapping, shadow cache, cache filter, assumptions and limits |
 | [Run lifecycle](run-lifecycle.md) | Setup, peacetime, benign-only window, wartime windows, evaluation; how windows end; dashboard controls |
 | [Configuration](configuration.md) | Every `config.yaml` key, validation rules, example configurations |
 | [DNSExfiltrator](dnsexfiltrator.md) | The modified exfiltration tool: protocol, client and server options, how TunFrame drives it, known limitations |

@@ -6,7 +6,8 @@ Every run gets its own directory in `output.logdir`, named `<global.name>_<YYYYm
 results/<name>_<timestamp>/
 ├── run.json              # run state, updated live: phase, progress, status and detector summary per window
 ├── run.log               # console log of the run
-├── collector_config.yml  # the collector configuration of the run (transform thresholds)
+├── collector_config.yml  # the collector configuration of the run (interface, transform thresholds)
+├── network_model.json    # how the pcaps were rewritten into the network model (with network_model.remap)
 ├── metrics.jsonl         # live metrics every 2 s: DNS rates, response codes, top domains, record types, transfer progress, CPU/memory
 ├── control.json          # requests from the dashboard (skip configuration, stop run), if any
 ├── exfil-server.log      # DNSExfiltrator server output of the run (copied at the end), if any
@@ -29,6 +30,19 @@ With `output.capture_pcaps: true`, `captures/` holds one pcap per window (named 
 The resolver's recursion (`internet` network) is not part of it, as the collector's keeplist drops it too. The files are classic pcap with Ethernet headers and nanosecond timestamps, so Wireshark reads them and tcpreplay can replay them. A window skipped after its start keeps the capture up to that point. If the two interfaces' link types differ, the files are kept apart as `<window>.replay0.pcap` and `<window>.client.pcap`. Captures of long windows can be large.
 
 A run that fails or is interrupted after setup still gets `run.json` with status `failed` or `interrupted`; windows that never started are listed with their reason.
+
+### network_model.json
+
+| Field | Content |
+| --- | --- |
+| `seed`, `host_selection`, `fixed_host` | The settings used |
+| `client_network`, `resolver`, `tunnel_client` | The model's addresses |
+| `benign_host` | Recorded address of the benign client that shares the tunnel client's address |
+| `tunnel_window_seconds` | Longest tunnel window; clients active for less time were not eligible |
+| `warnings`, `error` | What to keep in mind; why the run was aborted, if it was |
+| `pcaps` | Per pcap: `status` (`rewritten`, `accepted`, or `excluded` with `reasons`), number of clients and servers, `map` (recorded address → address in the model), `client_statistics` with the exclusion reasons per client, `skipped_packets`, and `validation` (packets, queries, answered queries, queries unanswered in the recording) |
+
+The file contains the recorded client addresses; keep that in mind before sharing a run directory.
 
 ## run.json
 
@@ -63,7 +77,7 @@ Each file in `configs/` contains `metadata` and `detectors`.
 | `metadata.run_info` | Git commit and dirty flag, Python, library and Docker versions, and `detector_libraries`: per loaded detector directory the installed versions of the packages in its [`requirements.txt`](detectors.md#requirements) |
 | `metadata.complete_config` | The full `config.yaml` |
 | `metadata.paxson_bound` | Parameters of the Paxson bound: compressors and their settings, time resolution, grouping, library versions, and per tunnel domain the letter-case decision with its reason (see [Detectors and metrics](detectors.md#paxson-bound)) |
-| `detectors` | Per-detector results, see [Detectors and metrics](detectors.md#metrics) |
+| `detectors` | Per-detector results, see [Detectors and metrics](detectors.md#metrics). With the shadow cache also `cache_ablation` (`with_filter`, `without_filter`: main metrics of the [paired evaluation](network-model.md#cache-filter)) and, if the cache filter is active, `cached_lines_withheld` |
 
 `dataset_statistics`:
 
@@ -74,5 +88,6 @@ Each file in `configs/` contains `metadata` and `detectors`.
 - Protocol filter: `protocol_violation_lines` (dropped for a protocol violation), `protocol_violations_by_rule` (`malformed_packet`, `opcode`, `qdcount`), `domain_blocked_lines` (dropped because their domain was blocked) and `blocked_domains` (one entry per blocked domain: `domain`, `time` (capture time of the line that triggered the block), `tunnel`, `violations` (its violating lines so far)),
 - Suspicious features: `suspicious_lines` (lines with at least one feature) and `suspicious_features` (lines per feature, split into `tunnel` and `benign`),
 - Paxson bound (tunnel windows): `paxson_bound_bytes` (bound of all tunnel queries), `paxson_tunnel_queries`, `paxson_one_transfer` (DNSExfiltrator: the domains carry one transfer), `tunnel_active_seconds` (first to last tunnel query), `exfil_rate_bytes_per_s`, `paxson_by_domain` (`I`, `I_name`, `I_type`, `I_class`, `I_time`, `I_hop`, `L`, clients, active seconds and rate per domain) and `paxson_groups` (one entry per client and domain: the bound and its parts, variant A or B, winning compressor per stream, `L`, `D`, `hop_queries`, case and reason), `paxson_up_hop_bound_bytes`, `paxson_hop_queries`; the downlink bound `paxson_down_bound_bytes`, `paxson_tunnel_responses`, `paxson_down_by_domain`, `paxson_down_groups` (`I`, `I_records`, `I_rcode`, `I_time`, `I_hop`, `L`), `paxson_down_hop_bound_bytes`, and `tunnel_net_down_bytes` with `tunnel_net_down_method` (`paxson_bound` in tunnel replays; `decoded`, exactly 0, in DNSExfiltrator windows); DNSExfiltrator windows also `net_rate_bytes_per_s` (`tunnel_net_up_bytes` over `tunnel_active_seconds`) and `paxson_net_ratio` (`paxson_bound_bytes` over `tunnel_net_up_bytes`, at least 1 if the bound is correct),
+- Shadow cache (see [Network model](network-model.md#shadow-cache)): `cached_queries`, `tunnel_cached_queries`, `paxson_cached_filtered` (`queries` and `responses` the Paxson bound left out), `paxson_bound_ablation` (`with_filter`, `without_filter`: the bound with and without the cached-query filter), and in DNSExfiltrator windows `cache_validation`: `available`, `queries`, `precision`, `recall`, `agreement` (share of equal verdicts) and the four counts behind them (`cached_not_forwarded`, `cached_but_forwarded`, `not_cached_not_forwarded`, `not_cached_forwarded`),
 - `tunnel_net_up_bytes`: the window's net volume, with `tunnel_net_method`: `decoded` (DNSExfiltrator windows: file bytes of all unique data chunks) or `paxson_bound` (tunnel replays: equal to `paxson_bound_bytes`; `net_rate_bytes_per_s` then equals `exfil_rate_bytes_per_s`),
 - DNSExfiltrator windows: `tunnel_init_queries`, `tunnel_data_queries`, `tunnel_dilution_queries`, `tunnel_retried_queries`, `init_encoding`, the archive size from the init (`exfil_file_bytes`) and from the server log (`exfil_file_bytes_server`), the size of the source file (`source_file_bytes`), and `net_volume_check`: `match` when the decoded data equals the announced size, `incomplete` when the transfer did not finish in the window, `mismatch` or `unknown` otherwise.
