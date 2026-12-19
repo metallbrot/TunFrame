@@ -516,6 +516,21 @@ def pcap_directory(cfg: dict) -> Path:
     return PROJECT_ROOT / (cfg_safe_get(cfg, ['traffic', 'pcap_path']) or './pcaps')
 
 
+def warn_replay_rate(cfg: dict, replays: list, report: RunReport) -> None:
+    """Warn if a replay rate distorts the shadow cache: TTLs stay as recorded, the time between queries does not."""
+    if not NETWORK_MODEL.shadow_cache:
+        return
+    rates = {"benign": cfg_safe_get(cfg, ["traffic", "benign", "pps"])
+             if cfg_safe_get(cfg, ["traffic", "benign", "enabled"], False) else None,
+             **{replay["name"]: replay["pps"] for replay in replays}}
+    changed = [f"{name} ({pps:g} pps)" for name, pps in rates.items() if pps]
+    if changed:
+        text = (f"Shadow cache: {', '.join(changed)} not replayed at the original timing. Recorded TTLs then cover "
+                "more (or fewer) queries than in the recording, so the share of cached queries is not realistic")
+        logger.warning(f"[!] {text}")
+        report.add_warning(text)
+
+
 def replayed_pcap(kind: str, pcap: str) -> str:
     """The pcap that is replayed for the configured one: rewritten, or itself without remapping."""
     return REMAPPED.get((kind, pcap), pcap)
@@ -2153,6 +2168,7 @@ def run_setup(cfg: dict):
     global_allowlist = load_global_allowlist(global_allowlist_path, base_dir=CONFIG_PATH.parent)
     # Last check before containers are touched: it may wait for the user.
     confirm_missing_pcaps(cfg, report)
+    warn_replay_rate(cfg, replays, report)
     remap_pcaps(cfg, replays, window_lengths, report)
 
     results_file = report.config_file("wartime")

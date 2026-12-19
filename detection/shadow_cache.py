@@ -85,6 +85,9 @@ class ShadowCache:
     def __len__(self) -> int:
         return len(self._entries)
 
+    def __bool__(self) -> bool:
+        return True   # an empty cache is still a cache
+
     # -- cache -------------------------------------------------------------
 
     def _live(self, key, now: int):
