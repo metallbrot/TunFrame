@@ -70,7 +70,7 @@ The suite runs without Docker. Run it after every change to `main.py`, `detectio
 | `test_data_channels.py` | Bytes per data channel and the downlink (C2) Paxson bound per window and detector |
 | `test_capture.py` | Merging the per-interface traffic captures (`detection/capture.py`) |
 | `test_collector_setup.py` | The collector's interfaces: entrypoint of the replayer (with a fake `ip`), compose file |
-| `test_pcap_remap.py` | Roles, exclusions, host selection, address allocation, rewriting and its checks, command line |
+| `test_pcap_remap.py` | Roles, exclusions, warnings, host selection, address allocation, rewriting and its checks, command line |
 | `test_shadow_cache.py` | Shadow cache rules, validation against BIND's query log, cache filter, paired ablation |
 | `test_reproducibility.py` | Same results as before the network model when it is switched off (`tests/data/before_network_model.json`) |
 | `test_network_model_run.py` | A whole run of `main.py` with Docker mocked: remapping, shadow cache, manifest, no duplicates |

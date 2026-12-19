@@ -96,10 +96,10 @@ def test_a_replay_rate_changes_the_time_base(tmp_path):
 
 def test_exclusion_reasons():
     table = {bytes([10, 0, 0, n]): stats(query_rate_per_min=float(n)) for n in range(1, 41)}
+    assert pr.excluded_clients(table, window_seconds=600) == {}   # a high query rate alone is no reason
     a, b, c = (bytes([10, 0, 0, n]) for n in (1, 2, 3))
     table[a]["share_PTR"], table[b]["share_MX"], table[c]["active_windows"] = 0.6, 0.2, 5
     excluded = pr.excluded_clients(table, window_seconds=600)
-    assert {ip[3] for ip, r in excluded.items() if "top 5%" in r[0]} == {39, 40}
     assert "PTR" in excluded[a][0] and "MX" in excluded[b][0] and "shorter than the tunnel window" in excluded[c][0]
     assert c not in pr.excluded_clients(table, window_seconds=None)
 
@@ -240,7 +240,7 @@ def test_validation_finds_a_missing_packet(tmp_path):
 
 def test_excluded_pcap_leaves_its_reason_in_the_manifest(tmp_path):
     write_pcap(tmp_path / "b.pcap", stub_traffic(CLIENTS[:2]) + lookup(0, "10.0.0.53", "9.9.9.9", "a.com", 2))
-    with pytest.raises(pr.RemapError, match="tshark -r b.pcap") as error:
+    with pytest.raises(pr.RemapError, match="add --exclude-host 10.0.0.53") as error:
         pr.remap_run(pr.Replay(tmp_path / "b.pcap"), [])
     [entry] = error.value.manifest["pcaps"]
     assert entry["status"] == "excluded" and "forwarder: 10.0.0.53" in entry["reasons"][0]
@@ -260,6 +260,119 @@ def test_warns_if_the_host_is_silent_during_the_window(tmp_path):
     for host, warned in ((CLIENTS[0], False), (CLIENTS[1], True)):
         manifest = pr.remap_run(replay, [], selection="fixed", fixed_host=host, window_seconds=60, write=False)
         assert any("first query 50 minutes" in w for w in manifest["warnings"]) == warned
+
+
+def test_silent_host_is_reported_without_a_known_window(tmp_path):
+    packets = stub_traffic(CLIENTS[:1], minutes=2) + lookup(3000, CLIENTS[1], "10.0.0.53", "a.com", 9000)
+    replay = pr.Replay(write_pcap(tmp_path / "b.pcap", packets))
+    manifest = pr.remap_run(replay, [], selection="fixed", fixed_host=CLIENTS[1], write=False)
+    assert any("first query 50 minutes" in w for w in manifest["warnings"])
+
+
+# --- what the model does not have ---------------------------------------------------------------
+
+def ipv6_frame(port):
+    return b"\x02" * 12 + b"\x86\xdd" + b"\x60" + b"\0" * 5 + b"\x11\x40" + b"\0" * 32 + \
+        (40000).to_bytes(2, "big") + port.to_bytes(2, "big") + b"\0" * 4
+
+
+def test_one_subnet_and_one_resolver_need_no_warning(tmp_path):
+    assert pr.pcap_warnings(analysed(tmp_path, stub_traffic(CLIENTS) + [(900, ipv6_frame(443))])) == []
+
+
+def test_warns_about_several_subnets_resolvers_and_ipv6(tmp_path):
+    packets = [p for i in range(3) for p in lookup(i, CLIENTS[0], "10.0.0.53", "a.com", i)]
+    packets += lookup(5, "10.9.0.1", "10.0.0.54", "a.com", 5)
+    packets += lookup(6, CLIENTS[0], "198.51.100.1", "a.com", 6, answered=False)   # asked only: no resolver
+    packets += [(7, ipv6_frame(53))]
+    subnets, resolvers, ipv6 = pr.pcap_warnings(analysed(tmp_path, packets))
+    assert "from 2 subnets" in subnets and "2 client addresses, 1 MAC addresses: probably fewer devices" in subnets
+    assert "2 servers become one resolver" in resolvers and "10.0.0.53, has 75%" in resolvers
+    assert "1 DNS packets over IPv6 (10.0%)" in ipv6
+
+
+def test_tunnel_pcap_without_its_domain_is_an_error(tmp_path):
+    path = write_pcap(tmp_path / "t.pcap", lookup(0, CLIENTS[0], "10.0.0.53", "x.tunnel.com", 1))
+    with pytest.raises(pr.RemapError, match="no query for tunel.com; its most frequent domains are tunnel.com"):
+        pr.remap_run(None, [pr.Replay(path, None, ("tunel.com",))], write=False)
+
+
+# --- excluded hosts ----------------------------------------------------------------------------
+
+@needs_tcprewrite
+def test_excluded_hosts_are_left_out(tmp_path):
+    """A forwarder rejects the pcap; without it the rest is rewritten."""
+    path = write_pcap(tmp_path / "b.pcap", stub_traffic(CLIENTS[:3]) + lookup(800, "10.0.0.7", "10.0.0.53", "a.com", 1)
+                      + lookup(801, CLIENTS[0], "10.0.0.7", "a.com", 2))
+    with pytest.raises(pr.RemapError, match="add --exclude-host 10.0.0.7$"):
+        pr.remap_run(pr.Replay(path), [], write=False)
+    manifest = pr.remap_run(pr.Replay(path), [], exclude_hosts=["10.0.0.7"])
+    [entry] = manifest["pcaps"]
+    assert manifest["exclude_hosts"] == ["10.0.0.7"]
+    assert entry["skipped_packets"] == {"excluded_host": 4}
+    assert set(entry["map"]) == {*CLIENTS[:3], "10.0.0.53"}
+    assert len(packets_of(tmp_path / "b__remapped.pcap")) == len(packets_of(path)) - 4
+
+
+def test_excluded_host_must_exist_and_warns_if_it_is_in_two_pcaps(tmp_path):
+    benign = pr.Replay(write_pcap(tmp_path / "b.pcap", stub_traffic(CLIENTS[:3])))
+    tunnel = pr.Replay(write_pcap(tmp_path / "t.pcap", lookup(0, CLIENTS[0], "10.0.0.53", "y.org", 1)
+                                  + lookup(1, "10.1.1.1", "10.0.0.53", "x.tunnel.com", 2)), None, ("tunnel.com",))
+    with pytest.raises(pr.RemapError, match="10.9.9.9 is in no pcap"):
+        pr.remap_run(benign, [tunnel], write=False, exclude_hosts=["10.9.9.9"])
+    warnings = pr.remap_run(benign, [tunnel], write=False, exclude_hosts=[CLIENTS[0]])["warnings"]
+    assert f"--exclude-host {CLIENTS[0]} removes packets from t.pcap, b.pcap" in warnings
+
+
+# --- merged hosts ------------------------------------------------------------------------------
+
+def with_mac(packets, client, mac):
+    """``packets`` of one client with the source MAC address ``mac`` on its queries."""
+    raw = pr.ip_bytes(client)
+    return [(when, data[:6] + bytes([2, 0, 0, 0, 0, mac]) + data[12:] if data[26:30] == raw else data)
+            for when, data in packets]
+
+
+def test_benign_hosts_keep_the_addresses_of_a_mac_together(tmp_path):
+    packets = []
+    for client, mac, queries in (("10.1.0.1", 1, 5), ("10.2.0.1", 1, 1), ("10.3.0.1", 2, 4), ("10.4.0.1", 3, 1)):
+        for i in range(queries):
+            packets += with_mac(lookup(i, client, "10.0.0.53", "a.com", len(packets)), client, mac)
+    analysis = analysed(tmp_path, packets)
+    assert len(analysis.hosts) == 4 and "--benign-hosts" in pr.pcap_warnings(analysis)[0]
+    pr.merge_clients(analysis, 2)
+    assert {pr.ip_text(h): [pr.ip_text(c) for c in m] for h, m in analysis.hosts.items()} == {
+        "10.1.0.1": ["10.1.0.1", "10.2.0.1"], "10.3.0.1": ["10.3.0.1", "10.4.0.1"]}
+    assert pr.pcap_warnings(analysis) == []
+    assert analysis.statistics(pr.ip_bytes("10.1.0.1"))["queries"] == 6
+    mapping = pr.address_map(analysis, pr.ip_bytes("10.3.0.1"), pr.AddressAllocator(1), "in.pcap")
+    pr.check_map(mapping, analysis, [CLIENT_NETWORK])
+    assert mapping["10.3.0.1"] == mapping["10.4.0.1"] == TUNNEL_CLIENT_IP
+    assert mapping["10.1.0.1"] == mapping["10.2.0.1"] != TUNNEL_CLIENT_IP
+    with pytest.raises(pr.RemapError, match="several addresses"):
+        pr.check_map({**mapping, "10.2.0.1": "172.16.9.9"}, analysis, [CLIENT_NETWORK])
+    with pytest.raises(pr.RemapError, match="only 3 host"):
+        pr.merge_clients(analysis, 4)
+
+
+def test_an_address_seen_with_two_macs_joins_their_groups(tmp_path):
+    packets = []
+    for client, mac in (("10.1.0.1", 1), ("10.2.0.1", 2), ("10.3.0.1", 1), ("10.3.0.1", 2)):
+        packets += with_mac(lookup(len(packets), client, "10.0.0.53", "a.com", len(packets)), client, mac)
+    with pytest.raises(pr.RemapError, match="only 1 host"):
+        pr.merge_clients(analysed(tmp_path, packets), 2)
+
+
+@needs_tcprewrite
+def test_one_device_becomes_one_host(tmp_path, capsys):
+    path = write_pcap(tmp_path / "b.pcap", stub_traffic(CLIENTS[:3]) + lookup(900, "10.9.0.1", "10.0.0.53", "a.com", 1))
+    assert pr.main(["--benign", str(path), "--benign-hosts", "1", "--fixed-host", CLIENTS[1]]) == 0
+    assert "4 clients merged into 1 host(s)" in capsys.readouterr().out
+    [entry] = json.loads((tmp_path / "b__remapped.json").read_text())["pcaps"]
+    assert entry["map"] == {**dict.fromkeys([*CLIENTS[:3], "10.9.0.1"], TUNNEL_CLIENT_IP), "10.0.0.53": RESOLVER_IP}
+    assert len(entry["client_statistics"]) == 1 and entry["validation"]["passed"]
+    assert {pr.ip_text(a) for p in packets_of(tmp_path / "b__remapped.pcap") for a in (p.src, p.dst)} == \
+        {TUNNEL_CLIENT_IP, RESOLVER_IP}
 
 
 # --- command line ------------------------------------------------------------------------------
@@ -282,7 +395,10 @@ def test_command_line_rewrites_and_names_the_files(tmp_path, capsys):
     assert "already rewritten" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("args", [[], ["--tunnel", "t.pcap"], ["--benign", "missing.pcap"]])
+@pytest.mark.parametrize("args", [[], ["--tunnel", "t.pcap"], ["--benign", "missing.pcap"],
+                                  ["--benign", __file__, "--exclude-host", "10.0.0"],
+                                  ["--benign", __file__, "--benign-hosts", "0"],
+                                  ["--tunnel", __file__, "a.com", "--benign-hosts", "1"]])
 def test_command_line_errors(args, capsys):
     with pytest.raises(SystemExit):
         pr.main(args)
