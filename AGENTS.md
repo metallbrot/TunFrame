@@ -7,8 +7,9 @@ TunFrame benchmarks DNS tunneling detectors against adversarial evasion (bachelo
 ## Commands
 
 ```bash
-source .venv/bin/activate                     # CPython 3.12 venv; keep code 3.9-compatible where it costs nothing
+source .venv/bin/activate                     # CPython 3.15 venv; keep code 3.9-compatible where it costs nothing
 pip install -r requirements-dev.txt
+python3 scripts/install_detectors.py          # packages of the active detectors (--dry-run; detection/detectors/<Name>/requirements.txt)
 python3 -m pytest tests                       # full suite, no Docker needed
 python3 -m pytest tests/test_paxson_bound.py  # one module
 python3 -m pytest tests/test_config.py -k until_finished   # one test by name
@@ -28,7 +29,7 @@ python3 scripts/validate_paxson_bound.py results/<run>   # offline check: bound 
 
 **Data path:** the DNS-collector container writes every query/response the resolver sees (plus packets tcpreplay sends on dummy interface `replay0`) as JSON lines to `docker/dns-collector/logs/dnslogs.json`. Each line also carries the whole DNS message (`extracted.dns_payload`, collector option `extract.add-payload`), parsed by `detection/wire.py` because the collector's JSON is lossy (rdata `"-"` for NULL/unknown types, qtype `"UNKNOWN"`, unescaped labels, EDNS option data). `detection/detector_base/readfile.py` follows that file from the byte offset where each phase started (the log is cleared only at setup, never truncated mid-run). `detection/evaluate.py` loads detectors, runs the peacetime/wartime loops over the log, applies the protocol filter, allowlists and the predetector, and calls each detector's `detect()`.
 
-**Detectors** live in `detection/detectors/<Name>/detector.py` (contents unversioned except `MarkAll`), subclass `Detector` from `detection/detector_base/detector_base.py`, and add the registered domain (`get_registered_domain()`) to `self.alarms`. `Detector.evaluate()` computes domain-level TP/FP/FN/TN per window plus leakage fields. Peacetime alarms become each detector's allowlist; before every window `Detector.reset()` runs each detector's `__init__` again (only the allowlist is kept), so all detector state must live on the instance.
+**Detectors** live in `detection/detectors/<Name>/detector.py` (contents unversioned except `MarkAll`), subclass `Detector` from `detection/detector_base/detector_base.py`, and add the registered domain (`get_registered_domain()`) to `self.alarms`. `Detector.evaluate()` computes domain-level TP/FP/FN/TN per window plus leakage fields. Peacetime alarms become each detector's allowlist; before every window `Detector.reset()` runs each detector's `__init__` again (only the allowlist is kept), so all detector state must live on the instance. A detector's packages go into its own optional `requirements.txt`, never into TunFrame's; detectors with missing packages are skipped after a console confirmation (`detection/detector_requirements.py`, `confirm_skipped_detectors()`).
 
 **Key invariants:**
 

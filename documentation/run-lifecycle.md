@@ -14,7 +14,7 @@ Every phase between setup and evaluation is optional. Each window after peacetim
 
 1. checks the configuration (renamed keys abort, ignored keys warn, domains must be registered domains, see [Configuration](configuration.md#validation)),
 2. creates the run directory (see [Output](output.md)),
-3. loads the detectors and the global allowlist (a missing detector or allowlist aborts the run here, before any container is touched),
+3. loads the detectors and the global allowlist (a missing detector or allowlist aborts the run here, before any container is touched). Detectors whose [required packages](detectors.md#requirements) are not installed are skipped with a warning in the console and on the dashboard, and the console asks whether to continue without them. Anything but `y` (or no interactive console, or no detector left) aborts the run with status `failed`,
 4. checks that the replayed pcaps exist (`traffic.benign.pcap` with `benign.enabled`, every tunnel pcap with `tunnel.replay`); a missing one is reported as a warning in the console and on the dashboard, and the console asks whether to continue anyway. Anything but `y` (or no interactive console) aborts the run with status `failed`,
 5. stops all containers, copies the collector configuration into the run directory (`collector_config.yml`), clears the collector log and the DNSExfiltrator server and client logs,
 6. generates the BIND configurations (see [Architecture](architecture.md#the-simulated-dns-hierarchy)),

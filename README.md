@@ -37,7 +37,7 @@ Then:
 
 1. Put your pcaps (benign traffic, optionally a tunnel recording) into `pcaps/`.
 2. For DNSExfiltrator runs, put the files to exfiltrate into `docker/dnsexfiltrator-client/data/` (e.g. `synthetic_cc_data_100.csv`).
-3. Add your detectors under `detection/detectors/<name>/detector.py` (see [Adding a detector](#adding-a-detector)).
+3. Add your detectors under `detection/detectors/<name>/detector.py` (see [Adding a detector](#adding-a-detector)) and install their packages with `python3 scripts/install_detectors.py`.
 4. Optionally provide a global allowlist, e.g. the Tranco list in `allowlists/`.
 5. Edit `config.yaml` (see [Configuration](documentation/configuration.md)).
 
@@ -90,6 +90,7 @@ detectors:
   active: ["ManyNames"]
 ```
 
+- Packages the detector needs go into `detection/detectors/<name>/requirements.txt`; `python3 scripts/install_detectors.py` installs them into the same virtual environment. A detector whose packages are missing is skipped after a confirmation (see [Requirements](documentation/detectors.md#requirements)).
 - `detect()` is called for every DNS query and response. Raise an alarm by adding the registered domain to `self.alarms`; TunFrame does the allowlisting, timing and metrics.
 - **Every window starts with a newly initialised detector:** TunFrame runs `__init__` again, so nothing learned in peacetime or an earlier window carries over, except the allowlist.
 
