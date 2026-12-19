@@ -3,26 +3,17 @@
 const $ = id => document.getElementById(id);
 const TOKEN = document.querySelector('meta[name="tunframe-token"]').content;
 const pct = v => `${v.toFixed(1)} %`, pct0 = v => `${v.toFixed(0)} %`;
-// Leaked volume before a detector's alarm, named after how it was measured:
+// Leaked volume before a detector's alarm. ULV: uplink, DLV: downlink, LV = ULV + DLV. How it is
+// measured depends on the window:
 // Exact (DNSExfiltrator windows): the decoded file bytes; the answers carry no data, so DLV is 0.
 // Paxson (tunnel replays): the Paxson bound of the queries (ULV) and of the responses (DLV).
-// ULV: uplink, DLV: downlink, LV = ULV + DLV. Every window has one of the two measures, and they are
-// never averaged together. addLeaks() sets the values.
+// A single value (one detector in one window) is shown with its measure (leakHTML(), leakText());
+// means treat both as the same quantity. addLeaks() sets the values.
 const MEASURES = {exact: "Exact", paxson: "Paxson"};
-const LEAK_TITLES = {
-  exact_ulv: "file bytes that left before the alarm, decoded (DNSExfiltrator windows)",
-  exact_dlv: "data bytes received before the alarm (DNSExfiltrator windows): 0, the server's answers carry no data",
-  exact_lv: "Exact ULV + Exact DLV (DNSExfiltrator windows)",
-  paxson_ulv: "Paxson bound of the tunnel queries before the alarm (tunnel replays)",
-  paxson_dlv: "Paxson bound of the tunnel responses before the alarm (tunnel replays)",
-  paxson_lv: "Paxson ULV + Paxson DLV (tunnel replays)",
-};
 // fmt: tables and tooltips; cell: heatmap cells; axis: y axis. lower: lower is better.
-const LEAK_METRICS = Object.entries(LEAK_TITLES).map(([key, title]) => {
-  const [measure, volume] = key.split("_");
-  return {key, measure, title, label: `${MEASURES[measure]} ${volume.toUpperCase()}`, lower: true,
-          fmt: TF.fmtBytes, cell: TF.fmtBytes, axis: TF.fmtBytes};
-});
+const LEAK_METRICS = Object.entries({ulv: "sent", dlv: "received", lv: "sent and received"}).map(([key, what]) =>
+  ({key, leak: true, label: key.toUpperCase(), lower: true, fmt: TF.fmtBytes, cell: TF.fmtBytes, axis: TF.fmtBytes,
+    title: `bytes ${what} before the alarm (DNSExfiltrator: decoded, tunnel replays: Paxson bound)`}));
 const METRICS = [
   ...LEAK_METRICS,
   {key: "f1", label: "F1", max: 1, fmt: v => v.toFixed(3), cell: v => v.toFixed(2)},
@@ -52,8 +43,8 @@ const BENIGN_COLUMNS = [
 // evasive: the sort direction that puts the most evasive configuration first (first click).
 // meter: true scales to the column maximum. Means are over the detectors.
 const CONFIG_COLUMNS = [
-  ...LEAK_METRICS.map(m => ({key: `mean_${m.key}`, label: `Mean ${m.label}`, measure: m.measure, fmt: m.fmt, evasive: "desc",
-                             meter: m.key.endsWith("_lv"), title: `mean over the detectors: ${m.title}`})),
+  ...LEAK_METRICS.map(m => ({key: `mean_${m.key}`, label: `Mean ${m.label}`, leak: true, fmt: m.fmt, evasive: "desc",
+                             meter: m.key === "lv", title: `mean over the detectors: ${m.title}`})),
   {key: "mean_f1", label: "Mean F1", fmt: v => v.toFixed(3), evasive: "asc", title: "mean over the detectors"},
   {key: "detected", label: "Detected by", evasive: "asc", title: "detectors that flagged a tunneling domain"},
   {key: "rate", label: "Exfil rate", fmt: v => `${TF.fmtBytes(v)}/s`, evasive: "desc",
@@ -78,10 +69,9 @@ const PAXSON_COLUMNS = [
    title: "DNSExfiltrator windows: Paxson bound of the window over the file bytes that crossed the tunnel (≥ 1 if the bound is correct)"},
 ];
 
-// Detector ranking columns. Means are over the finished tunnel configurations: Exact over the
-// DNSExfiltrator windows, Paxson over the tunnel replays, the others over both.
+// Detector ranking columns. Means are over all finished tunnel configurations.
 const RANK_COLUMNS = [
-  ...LEAK_METRICS.map(m => ({key: m.key, label: `Mean ${m.label}`, measure: m.measure, fmt: m.fmt, lower: true, title: m.title})),
+  ...LEAK_METRICS.map(m => ({...m, label: `Mean ${m.label}`, title: `mean ${m.title}`})),
   {key: "f1", label: "Mean F1", fmt: v => v.toFixed(3), meter: 1},
   {key: "precision", label: "Mean precision", fmt: v => v.toFixed(3)},
   {key: "recall", label: "Mean recall", fmt: v => v.toFixed(3)},
@@ -97,10 +87,6 @@ const ENDED_BY = {transfer_complete: "transfer complete", replay_complete: "pcap
                   client_exited: "client exited", all_detected: "all detected", timer: "timer",
                   log_ended: "log ended", interrupted: "interrupted", user_skip: "skipped from dashboard",
                   user_stop: "stopped from dashboard", tunnel_blocked: "tunnel blocked"};
-// Suspicious features (tunframe.suspicious, detection/predetector.py) as labelled in the rules card.
-const FEATURE_LABELS = {non_dns_character: "non-DNS character", long_domain: "long name", large_packet: "large packet",
-                        uncommon_qtypes: "uncommon query type", excessive_labels: "many labels",
-                        unallowed_chars: "unallowed characters", high_entropy: "high entropy"};
 const STATUS_ICON = {completed: "✓", running: "●", skipped: "⊘", failed: "✕", interrupted: "■", pending: "○", "not-run": "–", done: "✓"};
 const HIDDEN_PARAMS = new Set(["password", "name"]);
 
@@ -114,10 +100,9 @@ const state = {
   rankSort: {key: "f1", dir: "desc"},
   // Detectors card: "wartime" / "benign" ranking; null = automatic (benign until a tunnel configuration finished)
   detMode: null, benignSort: {key: "fpr", dir: "asc"},
-  configSort: {key: "mean_exact_lv", dir: "desc"},   // configuration ranking: largest leaked volume first
+  configSort: {key: "mean_lv", dir: "desc"},   // configuration ranking: largest leaked volume first
   paxsonSort: {key: "I", dir: "desc"},           // Paxson ranking: largest bound first
   tradeoffMode: "means",                         // leakage over false alarms: "means" or "configs"
-  detLeak: "exact",                              // detector view leak chart: "exact" or "paxson"
   compare: {mode: "detectors", a: {}, b: {}},  // compare card; a/b remembered per mode
   showTable: false, lastControlId: null, timer: null,
   followLatest: true,   // switch to a newly started run unless an older run was picked
@@ -203,16 +188,14 @@ async function loadRuns() {
   select.value = state.runId;
 }
 
-// Leaked volumes per detector and window (see LEAK_TITLES). The downlink of a DNSExfiltrator window is
+// Leaked volumes per detector and window (ulv, dlv, lv) and their measure. The downlink of a DNSExfiltrator window is
 // always 0: runs recorded before that was exact have the Paxson bound in net_down_bytes.
 function addLeaks(run) {
   for (const d of (run.configs || []).flatMap(c => c.detectors || [])) {
     const measure = {decoded: "exact", paxson_bound: "paxson"}[d.net_volume_method];
     if (!measure || d.net_up_bytes == null) continue;
     const up = d.net_up_bytes, down = measure === "exact" ? 0 : d.net_down_bytes ?? null;
-    d[`${measure}_ulv`] = up;
-    d[`${measure}_dlv`] = down;
-    d[`${measure}_lv`] = down == null ? null : up + down;
+    Object.assign(d, {measure, ulv: up, dlv: down, lv: down == null ? null : up + down});
   }
 }
 
@@ -485,11 +468,9 @@ function renderResources() {
 }
 
 // Finished tunnel configurations in group order, with the group boundaries (null for one
-// group). The benign-only window is left out (see renderBenignRanking). measure: only the windows
-// with this leak measure ("exact": DNSExfiltrator, "paxson": tunnel replays).
-function finishedConfigs(run, measure = null) {
-  const finished = new Map((run.configs || []).filter(c => (c.detectors || []).length && c.name !== BENIGN
-    && (!measure || measureOf(c) === measure)).map(c => [c.name, c]));
+// group). The benign-only window is left out (see renderBenignRanking).
+function finishedConfigs(run) {
+  const finished = new Map((run.configs || []).filter(c => (c.detectors || []).length && c.name !== BENIGN).map(c => [c.name, c]));
   const configs = [], sections = [];
   for (const g of configGroups(run)) {
     const start = configs.length;
@@ -504,16 +485,20 @@ function meanOf(configs, det, key) {
   return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
 }
 const show = (v, fmt) => v == null ? "–" : fmt(v);
-// Leak measure of a window, and the metrics or columns that the finished windows of the run have.
-const measureOf = config => Object.keys(MEASURES).find(m => (config?.detectors || []).some(d => d[`${m}_ulv`] != null)) ?? null;
-function available(list, configs) {
-  const measures = new Set(configs.map(measureOf));
-  return list.filter(m => !m.measure || measures.has(m.measure));
-}
+// Leak measure of a window; the metrics or columns without the leaked volumes if no window has any.
+const measureOf = config => (config?.detectors || []).find(d => d.measure)?.measure ?? null;
+const available = (list, configs) => configs.some(measureOf) ? list : list.filter(m => !m.leak);
+// A leaked volume with the name of its measure: "3.0 KB Exact", "904 B Paxson".
+const leakHTML = (v, measure) => v == null ? "–"
+  : `${TF.fmtBytes(v)} <span class="src src-${measure}" title="${measure === "exact" ? "decoded, the true value" : "Paxson bound, an upper bound"}">${MEASURES[measure]}</span>`;
+const leakText = (v, measure) => v == null ? "–" : `${TF.fmtBytes(v)} ${MEASURES[measure]}`;
+const cellHTML = (m, v, measure) => m.leak ? leakHTML(v, measure) : show(v, m.fmt);
+// Tooltip values of a bar group whose bars belong to one window: {series: "904 B Paxson"}.
+const leakTips = (values, measure) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, leakText(v, measure)]));
 // The chosen metric of a chart, by default the leaked volume; also draws its metric buttons.
 function pickMetric(id, stateKey, list) {
   const by = key => list.find(m => m.key === key);
-  const metric = by(state[stateKey]) || by("exact_lv") || by("paxson_lv") || list[0];
+  const metric = by(state[stateKey]) || by("lv") || list[0];
   const html = list.map(m => `<button data-key="${m.key}" aria-pressed="${m === metric}" title="${TF.esc(m.title || "")}">${m.label}</button>`).join("");
   if ($(id)._html !== html) $(id).innerHTML = $(id)._html = html;
   return metric;
@@ -522,24 +507,27 @@ function pickMetric(id, stateKey, list) {
 function renderResults() {
   const run = state.run, dets = detectors(run);
   const m = pickMetric("metric-buttons", "metric", available(METRICS, finishedConfigs(run).configs));
-  const {configs, sections: groupSections} = finishedConfigs(run, m.measure);
+  const {configs, sections: groupSections} = finishedConfigs(run);
   $("results-title").textContent = `Detection results · ${m.label}${m.lower ? " (lower is better)" : ""}`;
   TF.bars($("chart-results"), {
     label: `${m.label} by configuration`, yMax: m.max, yFmt: axisFmt(m),
     seriesNames: dets, colorOf: detectorColor, sections: groupSections,
-    groups: configs.map(c => ({name: c.name, values: Object.fromEntries(c.detectors.map(d => [d.detector, d[m.key]]))})),
+    groups: configs.map(c => {
+      const values = Object.fromEntries(c.detectors.map(d => [d.detector, d[m.key]]));
+      return {name: c.name, values, tips: m.leak ? leakTips(values, measureOf(c)) : null};
+    }),
   });
   $("results-table").innerHTML = `<table><tr><th>Configuration</th>${dets.map(d => `<th>${TF.esc(d)}</th>`).join("")}</tr>`
     + configs.map(c => `<tr><td>${TF.esc(c.name)}</td>${dets.map(d => {
         const row = c.detectors.find(x => x.detector === d);
-        return `<td>${row && row[m.key] != null ? TF.esc(m.fmt(Number(row[m.key]))) : "–"}</td>`;
+        return `<td>${cellHTML(m, row?.[m.key] ?? null, measureOf(c))}</td>`;
       }).join("")}</tr>`).join("") + `</table>`;
 }
 
 function renderHeat() {
   const run = state.run, dets = detectors(run);
   const m = pickMetric("heat-buttons", "heatMetric", available(METRICS, finishedConfigs(run).configs));
-  const {configs, sections} = finishedConfigs(run, m.measure);
+  const {configs, sections} = finishedConfigs(run);
   const byName = new Map(configs.map(c => [c.name, c]));
   const values = configs.flatMap(c => dets.map(d => valueOf(c, d, m.key))).filter(v => v != null);
   $("heat-title").textContent = `Heatmap · ${m.label} by detector and configuration`;
@@ -547,6 +535,7 @@ function renderHeat() {
     label: `${m.label} by detector and configuration`, rows: dets, cols: configs.map(c => c.name), sections,
     max: m.max ?? Math.max(0, ...values), fmt: m.cell, note: m.lower ? "lower is better" : "higher is better",
     value: (r, c) => valueOf(byName.get(c), r, m.key),
+    tip: m.leak ? (r, c) => leakText(valueOf(byName.get(c), r, m.key), measureOf(byName.get(c))) : null,
   });
 }
 
@@ -562,7 +551,7 @@ function renderDetectors() {
   $("rank-wartime").hidden = mode !== "wartime";
   $("det-sub").textContent = mode === "benign"
     ? "benign-only window · false positive rate without adversarial load, every alarm is a false positive · click a column to sort"
-    : "mean = mean over the finished configurations (Exact: DNSExfiltrator, Paxson: tunnel replays) · click a column to sort, a row to select";
+    : "mean = mean over the finished configurations · click a column to sort, a row to select";
   if (mode === "benign") renderBenignRanking(); else renderWartimeRanking();
 }
 
@@ -588,7 +577,7 @@ function renderWartimeRanking() {
   };
   // Draws: best F1 first, then the smallest leaked volume.
   const ranked = [...dets].sort((a, b) => cmp(a, b, sortCol, dir) || cmp(a, b, byKey("f1"), "desc")
-    || ["exact_lv", "paxson_lv"].filter(byKey).reduce((d, k) => d || cmp(a, b, byKey(k), "asc"), 0) || a.localeCompare(b));
+    || (byKey("lv") ? cmp(a, b, byKey("lv"), "asc") : 0) || a.localeCompare(b));
   if (!dets.includes(state.detector)) state.detector = ranked[0];
   const det = state.detector, sw = d => `<span class="swatch" style="background:${detectorColor(d)}"></span>`;
   const head = columns.map(c => {
@@ -620,17 +609,16 @@ function renderWartimeRanking() {
     colorOf: n => TF.series(PRF.indexOf(n)),
     groups: configs.map(c => ({name: c.name, values: {Precision: valueOf(c, det, "precision"), Recall: valueOf(c, det, "recall"), F1: valueOf(c, det, "f1")}})),
   });
-  // Leaked before the alarm: ULV, DLV and LV of the windows with the chosen measure.
-  const measures = Object.keys(MEASURES).filter(k => leaks.some(m => m.measure === k));
-  const measure = measures.includes(state.detLeak) ? state.detLeak : measures[0];
-  $("det-leak-mode").innerHTML = measures.map(k => `<button data-leak="${k}" aria-pressed="${k === measure}">${MEASURES[k]}</button>`).join("");
-  const volumes = leaks.filter(m => m.measure === measure), names = volumes.map(m => m.label);
-  const leakConfigs = measure ? finishedConfigs(run, measure) : {configs: [], sections: null};
-  if (!measure) TF.empty($("chart-det-leak"), "No leaked volume recorded");
+  // Leaked before the alarm: ULV, DLV and LV of every window.
+  const names = leaks.map(m => m.label);
+  if (!leaks.length) TF.empty($("chart-det-leak"), "No leaked volume recorded");
   else TF.bars($("chart-det-leak"), {
-    label: `${names.join(", ")} of ${det}`, yFmt: TF.fmtBytes, seriesNames: names, sections: leakConfigs.sections,
+    label: `${names.join(", ")} of ${det}`, yFmt: TF.fmtBytes, seriesNames: names, sections,
     colorOf: n => TF.series(names.indexOf(n)),
-    groups: leakConfigs.configs.map(c => ({name: c.name, values: Object.fromEntries(volumes.map(m => [m.label, valueOf(c, det, m.key)]))})),
+    groups: configs.map(c => {
+      const values = Object.fromEntries(leaks.map(m => [m.label, valueOf(c, det, m.key)]));
+      return {name: c.name, values, tips: leakTips(values, measureOf(c))};
+    }),
   });
   const count = (key, label) => ({key, label, fmt: String}), byMetric = k => METRICS.find(m => m.key === k);
   const cols = [...leaks, ...["f1", "precision", "recall", "fpr"].map(byMetric),
@@ -641,7 +629,7 @@ function renderWartimeRanking() {
     + configs.map(c => {
       const g = groupOf.get(c.name), head = sections && g !== last ? `<tr class="group-row"><td class="l" colspan="${cols.length + 1}">${TF.esc(g || "")}</td></tr>` : "";
       last = g;
-      return head + `<tr><td>${TF.esc(c.name)}</td>${cols.map(m => `<td>${show(valueOf(c, det, m.key), m.fmt)}</td>`).join("")}</tr>`;
+      return head + `<tr><td>${TF.esc(c.name)}</td>${cols.map(m => `<td>${cellHTML(m, valueOf(c, det, m.key), measureOf(c))}</td>`).join("")}</tr>`;
     }).join("");
 }
 
@@ -652,11 +640,11 @@ function renderWartimeRanking() {
 function renderTradeoff() {
   const run = state.run, mode = state.tradeoffMode, list = available(LEAK_METRICS, finishedConfigs(run).configs);
   if (!list.length) return TF.empty($("chart-tradeoff"), "No finished configuration yet");
-  const m = pickMetric("tradeoff-y", "tradeoffMetric", list), {configs} = finishedConfigs(run, m.measure);
+  const m = pickMetric("tradeoff-y", "tradeoffMetric", list), {configs} = finishedConfigs(run);
   const mean = mode === "means" ? "Mean " : "";
   const points = d => mean
     ? [{x: meanOf(configs, d, "fpr"), y: meanOf(configs, d, m.key), label: `${d} · mean over ${configs.length} configurations`}]
-    : configs.map(c => ({x: valueOf(c, d, "fpr"), y: valueOf(c, d, m.key), label: c.name}));
+    : configs.map(c => ({x: valueOf(c, d, "fpr"), y: valueOf(c, d, m.key), label: `${c.name} · ${MEASURES[measureOf(c)] ?? ""}`}));
   $("tradeoff-sub").textContent = mean ? "one point per detector (means) · lower left is better"
                                        : "one point per detector and configuration · lower left is better";
   TF.scatter($("chart-tradeoff"), {
@@ -700,7 +688,7 @@ function stealthOrder(parameter, items, sizeOf) {
 function renderSweeps() {
   const run = state.run, sweeps = sweepsOf(run);
   const m = pickMetric("sweep-metric-buttons", "sweepMetric",
-                       available(METRICS, finishedConfigs(run).configs).filter(x => x.measure !== "paxson"));
+                       available(METRICS, finishedConfigs(run).configs));
   if (!sweeps.length) {
     $("sweep-buttons").innerHTML = ""; $("sweep-title").textContent = "Sweeps";
     return TF.empty($("chart-sweep"), "This run has no parameter sweep");
@@ -871,8 +859,7 @@ function renderTunnelCards() {
 }
 
 // Configuration ranking: which finished tunnel configuration exfiltrated the most data
-// across all detectors (mean leaked volumes, how many detectors caught it). Exact and Paxson volumes
-// are not comparable, so a run with both lists the windows without the sorted measure last.
+// across all detectors (mean leaked volumes, how many detectors caught it).
 function renderConfigRanking() {
   const run = state.run, {configs} = finishedConfigs(run), dets = detectors(run);
   if (!configs.length) { $("config-rank").innerHTML = '<tr><td class="muted">No finished configuration yet</td></tr>'; return; }
@@ -891,13 +878,13 @@ function renderConfigRanking() {
             duration: c.started && c.finished ? (parseTime(c.finished) - parseTime(c.started)) / 1000 : null};
   });
   const columns = available(CONFIG_COLUMNS, configs), byKey = k => columns.find(c => c.key === k);
-  const {key, dir} = state.configSort, sortCol = byKey(key) || byKey("mean_paxson_lv") || columns[0];
+  const {key, dir} = state.configSort, sortCol = byKey(key) || columns[0];
   const cmp = (a, b, k, direction) => {
     const va = a[k], vb = b[k];
     if (va == null || vb == null) return (va == null) - (vb == null);   // missing values last
     return direction === "asc" ? va - vb : vb - va;
   };
-  rows.sort((a, b) => cmp(a, b, sortCol.key, dir) || cmp(a, b, "mean_exact_lv", "desc") || cmp(a, b, "mean_paxson_lv", "desc")
+  rows.sort((a, b) => cmp(a, b, sortCol.key, dir) || cmp(a, b, "mean_lv", "desc")
     || a.name.localeCompare(b.name));
   const head = columns.map(c => {
     const active = c.key === sortCol.key, arrow = active ? (dir === "asc" ? " ▲" : " ▼") : "";
@@ -962,30 +949,6 @@ function renderPaxsonRanking() {
         state.paxsonAll ? `Show the top ${LIMIT} only` : `Show all ${rows.length} rows`}</button></td></tr>` : "");
 }
 
-// Protocol filter and suspicious features: one table per finished window (dataset_statistics).
-function renderRules() {
-  const wins = (state.run.configs || []).filter(c => c.dataset_statistics?.suspicious_features);
-  if (!wins.length) {
-    $("rules-tables").innerHTML = '<p class="muted">No window with filter statistics yet (written when a window finishes)</p>';
-    return;
-  }
-  const num = v => TF.fmtCompact(v ?? 0);
-  $("rules-tables").innerHTML = wins.map(c => {
-    const s = c.dataset_statistics;
-    const byRule = Object.entries(s.protocol_violations_by_rule || {}).map(([k, v]) => `${TF.esc(k)} ${num(v)}`).join(", ");
-    const blocked = (s.blocked_domains || []).map(b =>
-      `${TF.esc(b.domain)}${b.tunnel ? '<span class="tag">tunnel</span>' : ""}`).join(", ");
-    const features = Object.entries(s.suspicious_features).map(([f, v]) =>
-      `<tr><td>${TF.esc(FEATURE_LABELS[f] || f)}</td><td class="mono">${num(v.tunnel)}</td><td class="mono">${num(v.benign)}</td></tr>`).join("");
-    return `<div><h3>${TF.esc(c.name)} <span class="muted small">${TF.esc(endedBy(c))}</span></h3><div class="table-wrap"><table>
-      <tr><td>Protocol violations</td><td class="mono" colspan="2">${num(s.protocol_violation_lines)}${byRule ? ` <span class="muted small">${byRule}</span>` : ""}</td></tr>
-      <tr><td>Dropped (domain blocked)</td><td class="mono" colspan="2">${num(s.domain_blocked_lines)}</td></tr>
-      <tr><td>Blocked domains</td><td class="wrap" colspan="2">${blocked || "–"}</td></tr>
-      <tr><th class="l">Suspicious feature</th><th>Tunnel</th><th>Benign</th></tr>${features}
-    </table></div></div>`;
-  }).join("");
-}
-
 // Compare: two detectors over the finished tunnel configurations, or two configurations over the
 // detectors. better: which direction is better for a DETECTOR (higher F1, lower leak). In the
 // configuration mode the "harder" configuration is the one that is worse for the detector.
@@ -998,7 +961,7 @@ const COMPARE_METRICS = [
   {key: "runtime", label: "Runtime", better: "lower", fmt: v => `${v.toFixed(1)} s`, detectorsOnly: true},
 ];
 // Columns of the per-row table (a subset, to keep it readable).
-const COMPARE_TABLE = ["exact_lv", "paxson_lv", "f1", "recall", "fpr"];
+const COMPARE_TABLE = ["lv", "f1", "recall", "fpr"];
 
 // "a", "b" or null (tie or a value missing) for the side that is better for the detector.
 function betterSide(m, va, vb) {
@@ -1037,6 +1000,7 @@ function renderCompare() {
 
   const confA = configs.find(c => c.name === a), confB = configs.find(c => c.name === b);
   const metrics = available(COMPARE_METRICS, byDetectors ? configs : [confA, confB]).filter(m => byDetectors || !m.detectorsOnly);
+  const measure = (row, side) => measureOf(byDetectors ? row.entry : side === "a" ? confA : confB);
   const metric = pickMetric("cmp-metric", "compareMetric", metrics);
   // Rows: configurations (two detectors) or detectors (two configurations); value(row, side, key).
   const rows = byDetectors ? configs.map(c => ({name: c.name, entry: c})) : dets.map(d => ({name: d}));
@@ -1100,8 +1064,12 @@ function renderCompare() {
   const SER = [`A · ${a}`, `B · ${b}`];
   TF.bars($("chart-cmp"), {
     label: `${metric.label}: ${a} vs. ${b}`, seriesNames: SER, colorOf: n => n === SER[0] ? colorA : colorB,
-    yMax: metric.max, yFmt: metric.axis || metric.fmt, sections: byDetectors ? finishedConfigs(run, metric.measure).sections : null,
-    groups: rows.filter(r => !byDetectors || !metric.measure || measureOf(r.entry) === metric.measure).map(r => ({name: r.name, values: {[SER[0]]: value(r, "a", metric.key), [SER[1]]: value(r, "b", metric.key)}})),
+    yMax: metric.max, yFmt: metric.axis || metric.fmt, sections: byDetectors ? sections : null,
+    groups: rows.map(r => {
+      const va = value(r, "a", metric.key), vb = value(r, "b", metric.key);
+      return {name: r.name, values: {[SER[0]]: va, [SER[1]]: vb},
+              tips: metric.leak ? {[SER[0]]: leakText(va, measure(r, "a")), [SER[1]]: leakText(vb, measure(r, "b"))} : null};
+    }),
   });
 
   // Table: every row with A and B per metric; the winning value in bold, plus an overall winner
@@ -1120,7 +1088,7 @@ function renderCompare() {
         if (w === "a") wa++; else if (w === "b") wb++;
         if (m.key === "f1") f1 = w;
         const cls = side => w === side ? "win" : w ? "lose" : "";
-        return `<td class="mono ${cls("a")}">${show(va, m.fmt)}</td><td class="mono ${cls("b")}">${show(vb, m.fmt)}</td>`;
+        return `<td class="mono ${cls("a")}">${cellHTML(m, va, measure(r, "a"))}</td><td class="mono ${cls("b")}">${cellHTML(m, vb, measure(r, "b"))}</td>`;
       }).join("");
       const overall = wa > wb ? "a" : wb > wa ? "b" : f1;
       const tally = wa + wb ? ` <span class="muted small">${wa}–${wb}</span>` : "";
@@ -1147,7 +1115,7 @@ function renderAll() {
   if (!state.run) return;
   renderTop(); renderWarnings(); renderKPIs(); renderTimes(); renderCurrent(); renderTunnelCards();
   renderTraffic(); renderResources(); renderResults(); renderBreakdown();
-  renderHeat(); renderDetectors(); renderConfigRanking(); renderCompare(); renderPaxsonRanking(); renderRules(); renderTradeoff(); renderSweeps(); renderRecords();
+  renderHeat(); renderDetectors(); renderConfigRanking(); renderCompare(); renderPaxsonRanking(); renderTradeoff(); renderSweeps(); renderRecords();
 }
 
 function renderEmpty() {
@@ -1221,11 +1189,6 @@ $("config-rank").addEventListener("click", ev => {
   const col = CONFIG_COLUMNS.find(c => c.key === b.dataset.csort), same = state.configSort.key === col.key;
   state.configSort = {key: col.key, dir: same ? (state.configSort.dir === "asc" ? "desc" : "asc") : col.evasive};
   if (state.run) renderConfigRanking();
-});
-$("det-leak-mode").addEventListener("click", ev => {
-  const b = ev.target.closest("button[data-leak]"); if (!b) return;
-  state.detLeak = b.dataset.leak;
-  if (state.run) renderDetectors();
 });
 $("cmp-mode").addEventListener("click", ev => {
   const b = ev.target.closest("button[data-mode]"); if (!b) return;

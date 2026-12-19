@@ -99,8 +99,7 @@
       <div class="mini-kpis" id="det-kpis"></div>
       <div class="subgrid">
         <div><h3>Precision, recall and F1 by configuration</h3><div class="chart" id="chart-det-prf"></div></div>
-        <div><h3>Leaked before the alarm <span class="muted small">lower is better</span><span class="spacer"></span>
-          <span role="group" aria-label="Leak measure" id="det-leak-mode" class="seg"></span></h3>
+        <div><h3>Leaked before the alarm <span class="muted small">lower is better</span></h3>
           <div class="chart" id="chart-det-leak"></div></div>
       </div>
       <h3>Per configuration</h3>
@@ -110,7 +109,7 @@
   </section>
 
   <section class="card span-12" id="configrank-card" aria-labelledby="h-configrank">
-    <h2 id="h-configrank">Configuration ranking <span class="muted small">leaked volume before the alarm, mean over all detectors · Exact: DNSExfiltrator, Paxson: tunnel replays (not comparable with each other) · click a column to sort (first click: most evasive first)</span></h2>
+    <h2 id="h-configrank">Configuration ranking <span class="muted small">leaked volume before the alarm, mean over all detectors · click a column to sort (first click: most evasive first)</span></h2>
     <div class="table-wrap"><table id="config-rank"></table></div>
   </section>
 
@@ -136,11 +135,6 @@
   <section class="card span-12" id="paxsonrank-card" aria-labelledby="h-paxsonrank">
     <h2 id="h-paxsonrank">Paxson bound by domain <span class="muted small">upper bound on the bytes the queries to each tunnel domain can carry, per window, whatever the encoding · click a column to sort</span></h2>
     <div class="table-wrap"><table id="paxson-rank"></table></div>
-  </section>
-
-  <section class="card span-12" id="rules-card" aria-labelledby="h-rules">
-    <h2 id="h-rules">Protocol filter and suspicious features <span class="muted small">per window: lines dropped for protocol violations or a blocked domain, blocked domains, and lines per suspicious feature (tunnel / benign)</span></h2>
-    <div class="rules-grid" id="rules-tables"></div>
   </section>
 
   <section class="card span-6" id="tradeoff-card" aria-labelledby="h-tradeoff">

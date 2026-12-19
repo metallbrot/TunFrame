@@ -286,7 +286,7 @@ const TF = (() => {
   }
 
   /* Heatmap: rows (detectors), cols (configurations), value(row, col) or null.
-     Colour scales over [0, max] (default 1); fmt formats the cell text. */
+     Colour scales over [0, max] (default 1); fmt formats the cell text, tip(row, col) the tooltip value. */
   function heatmap(el, opts) {
     const {rows, cols} = opts;
     if (!rows.length || !cols.length) return empty(el, opts.emptyText || "No finished configuration yet");
@@ -330,7 +330,7 @@ const TF = (() => {
           const idx = dark ? HEAT.length - 1 - step : step;   // near zero recedes toward the surface
           fill = HEAT[idx]; ink = idx >= 6 ? "#ffffff" : "#0b0b0b"; text = fmt(v);
         }
-        cells.push({row: r, col: c, value: text});
+        cells.push({row: r, col: c, value: opts.tip ? opts.tip(r, c) : text});
         svg += `<rect class="cell" data-c="${cells.length - 1}" x="${x + 1}" y="${y + 1}" width="${cell - 2}" height="24" rx="3" style="fill:${fill}"/>`;
         if (cell >= 34) svg += `<text x="${x + cell / 2}" y="${y + 17}" text-anchor="middle" style="fill:${ink}" pointer-events="none">${esc(text)}</text>`;
       });
