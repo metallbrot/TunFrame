@@ -14,14 +14,14 @@ python3 -m pytest tests                       # full suite, no Docker needed
 python3 -m pytest tests/test_paxson_bound.py  # one module
 python3 -m pytest tests/test_config.py -k until_finished   # one test by name
 
-python3 main.py                               # live run; needs Docker, reads ./config.yaml (fixed path, unversioned; template: example_config.yaml)
+python3 main.py                               # live run; needs Docker, reads ./config.yaml (unversioned; template: example_config.yaml) or the file given as argument
 python3 scripts/dashboard.py                  # dashboard on 127.0.0.1:8050 (--results DIR --port N)
 python3 scripts/pcap_remap.py --check --benign pcaps/<file>.pcap   # do pcaps fit the network model? without --check: writes <file>__remapped.pcap
 TUNFRAME_DOCKER_TESTS=1 python3 -m pytest tests/test_docker_integration.py   # opt-in, real containers
 python3 scripts/validate_paxson_bound.py results/<run>   # offline check: bound I >= decoded payload P per window
 ```
 
-`main.py` has no CLI: running it starts a real experiment, so never use it as a smoke test. Run the pytest suite after every change to `main.py`, `detection/` or `scripts/`. Dashboard server tests bind a local port and skip where that is not allowed. There is no linter configured.
+The only argument of `main.py` is the config file: running it starts a real experiment, so never use it as a smoke test. Run the pytest suite after every change to `main.py`, `detection/` or `scripts/`. Dashboard server tests bind a local port and skip where that is not allowed. There is no linter configured.
 
 `docker/dnsexfiltrator-tests/` holds separate unittest suites that model an older protocol version of the tool (see its README); they are not part of `pytest tests`.
 

@@ -13,8 +13,10 @@
 * ``finalize_run_report()`` writes the summary, the charts and report.html.
 
 Run it from the project root with ``python3 main.py``; the configuration
-path is fixed to ``config.yaml`` next to this file.
+path is ``config.yaml`` next to this file unless another one is given:
+``python3 main.py my_config.yaml``.
 """
+import argparse
 import subprocess
 import time
 import json
@@ -1679,10 +1681,10 @@ def check_config_keys(cfg: dict) -> None:
 def resolve_results_dir(cfg: dict) -> Path:
     """Return the results directory from ``output.logdir`` (default ``results``).
 
-    Relative paths are resolved against the directory of ``config.yaml``.
+    Relative paths are resolved against the project root, whichever config file is used.
     """
     logdir = Path(cfg_safe_get(cfg, ['output', 'logdir'], 'results') or 'results')
-    return logdir if logdir.is_absolute() else (CONFIG_PATH.parent / logdir).resolve()
+    return logdir if logdir.is_absolute() else (PROJECT_ROOT / logdir).resolve()
 
 
 # Fixed address of the dnsexfiltrator-server container (docker/docker-compose.yml): the simulated
@@ -2116,7 +2118,7 @@ def run_setup(cfg: dict):
     confirm_skipped_detectors(skipped_detectors, active_detectors, report)
     # The run report holds the same dict, so run.json gets the versions with its next write.
     get_run_info()["detector_libraries"] = detector_libraries(active_detectors)
-    global_allowlist = load_global_allowlist(global_allowlist_path, base_dir=CONFIG_PATH.parent)
+    global_allowlist = load_global_allowlist(global_allowlist_path, base_dir=PROJECT_ROOT)
     # Last check before containers are touched: it may wait for the user.
     confirm_missing_pcaps(cfg, report)
     warn_replay_rate(cfg, replays, report)
@@ -3345,9 +3347,21 @@ def install_signal_handlers() -> None:
             signal.signal(getattr(signal, name), _interrupt_on_signal)
 
 
-def main():
+def parse_arguments(argv=None) -> Path:
+    """The config file named on the command line, default ``config.yaml`` in the project root."""
+    parser = argparse.ArgumentParser(description="Run the TunFrame experiment described in a config file. "
+                                                 "Starts Docker containers.")
+    parser.add_argument("config", nargs="?", type=Path, default=CONFIG_PATH,
+                        help="config file, relative to the current directory (default: config.yaml next to main.py)")
+    path = parser.parse_args(argv).config
+    if not path.is_file():
+        parser.error(f"config file not found: {path}")
+    return path
+
+
+def main(config_path=None):
     global RUN_CONTROL
-    cfg = load_config(CONFIG_PATH)
+    cfg = load_config(config_path or CONFIG_PATH)
     RUN_CONTROL = RunControl()
     install_signal_handlers()
     
@@ -3426,4 +3440,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(parse_arguments())

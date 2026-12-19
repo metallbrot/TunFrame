@@ -1,6 +1,6 @@
 # Configuration
 
-All settings are in `config.yaml` in the project root (not versioned); [`example_config.yaml`](../example_config.yaml) is a complete template. Durations (the `timing` keys) are written as `20m`, `5h`, `90s`, `1h30m`, `1.5h` or `2 hours 15 min` (units h/hr/hours, m/min/minutes, s/sec/seconds, each at most once); a plain number means minutes. A duration is 0 (only where that disables something) or between 1 second and 30 days. Relative paths are resolved against the directory of `config.yaml`, except `traffic.pcap_path`, which is relative to the project root.
+All settings are in `config.yaml` in the project root (not versioned); [`example_config.yaml`](../example_config.yaml) is a complete template. `python3 main.py my_config.yaml` uses another file. Durations (the `timing` keys) are written as `20m`, `5h`, `90s`, `1h30m`, `1.5h` or `2 hours 15 min` (units h/hr/hours, m/min/minutes, s/sec/seconds, each at most once); a plain number means minutes. A duration is 0 (only where that disables something) or between 1 second and 30 days. Relative paths are resolved against the project root, wherever the config file is.
 
 ## Global
 

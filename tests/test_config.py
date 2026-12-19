@@ -129,7 +129,7 @@ def test_obsolete_keys_ignored_with_a_warning():
 
 
 def test_results_dir_comes_from_output_logdir():
-    assert main.resolve_results_dir({'output': {'logdir': './results/'}}) == (main.CONFIG_PATH.parent / 'results').resolve()
+    assert main.resolve_results_dir({'output': {'logdir': './results/'}}) == (main.PROJECT_ROOT / 'results').resolve()
 
 
 def test_global_allowlist_parsing(tmp_path):
@@ -349,3 +349,21 @@ def test_no_cache_filter_without_a_shadow_cache():
 def test_invalid_network_model_rejected(cfg):
     with pytest.raises(ValueError):
         parse_network_model(cfg)
+
+
+# --- command line ---
+
+def test_config_file_from_the_command_line(tmp_path, capsys):
+    assert main.CONFIG_PATH == main.PROJECT_ROOT / 'config.yaml'
+    other = tmp_path / 'other.yaml'
+    other.write_text('global: {name: other}')
+    assert main.parse_arguments([str(other)]) == other
+    with pytest.raises(SystemExit) as stop:
+        main.parse_arguments([str(tmp_path / 'missing.yaml')])
+    assert stop.value.code == 2 and 'config file not found' in capsys.readouterr().err
+
+
+def test_config_file_defaults_to_config_yaml(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, 'CONFIG_PATH', tmp_path / 'config.yaml')
+    (tmp_path / 'config.yaml').touch()
+    assert main.parse_arguments([]) == tmp_path / 'config.yaml'

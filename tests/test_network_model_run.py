@@ -82,10 +82,10 @@ def run(tmp_path, monkeypatch, suffix="", **network_model):
               "traffic": {"pcap_path": str(pcaps), "benign": {"enabled": True, "pcap": f"benign{suffix}.pcap"},
                           "tunnel": {"replay": True, "pcap": f"tunnel{suffix}.pcap", "tunneling_domains": ["tunnel.com"]}},
               "output": {"logdir": str(tmp_path / "results")}, "network_model": network_model}
-    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config))
+    (tmp_path / "my.yaml").write_text(yaml.safe_dump(config))
 
     # Every path main.py writes to points into tmp_path: the user's collector log must not be touched.
-    for name, value in {"CONFIG_PATH": tmp_path / "config.yaml", "DOCKER_PATH": tmp_path / "docker",
+    for name, value in {"CONFIG_PATH": tmp_path / "unused.yaml", "DOCKER_PATH": tmp_path / "docker",
                         "DOCKER_ENV_FILE": tmp_path / "docker-env", "LOGFILE": tmp_path / "dnslogs.json",
                         "COLLECTOR_CONFIG_USED": tmp_path / "config.generated.yml", "RUN_TOOL_LOGS": {},
                         "SERVER_LOG": tmp_path / "server.log", "CLIENT_LOG": tmp_path / "client.log",
@@ -97,7 +97,7 @@ def run(tmp_path, monkeypatch, suffix="", **network_model):
     monkeypatch.setattr(main, "start_monitoring", lambda domains: None)
     monkeypatch.setattr(main, "install_signal_handlers", lambda: None)
     monkeypatch.setattr(report_charts, "render_charts", lambda run_dir, state: [])   # slow, tested elsewhere
-    main.main()
+    main.main(tmp_path / "my.yaml")
     [run_dir] = (tmp_path / "results").iterdir()
     assert json.loads((run_dir / "run.json").read_text())["status"] == "completed", (run_dir / "run.log").read_text()
     return docker, run_dir, [json.loads(row) for row in (tmp_path / "dnslogs.json").read_text().splitlines()]
