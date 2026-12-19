@@ -65,6 +65,8 @@ DETECTOR_PATH = PROJECT_ROOT / "detection" / "detectors"
 LOGFILE = DOCKER_PATH / "dns-collector" / "logs" / "dnslogs.json"
 # Collector configuration (extract and suspicious transforms); copied into every run directory.
 COLLECTOR_CONFIG = DOCKER_PATH / "dns-collector" / "config" / "config.yml"
+# The same file with the client-network interface filled in (docker/pcap-replayer/entrypoint.sh).
+COLLECTOR_CONFIG_USED = COLLECTOR_CONFIG.with_name("config.generated.yml")
 # DNSExfiltrator server output, appended across configurations (see docker_exec_bg_logged).
 SERVER_LOG = DOCKER_PATH / "dnsexfiltrator-server" / "volume" / "logs" / "server.log"
 CLIENT_LOG = DOCKER_PATH / "dnsexfiltrator-client" / "data" / "logs" / "client.log"
@@ -2005,10 +2007,6 @@ def run_setup(cfg: dict):
     logger.info("[+] Ensuring clean state...")
     compose_down()
     
-    # The collector's transform thresholds belong to the run's results.
-    if COLLECTOR_CONFIG.is_file():
-        shutil.copyfile(COLLECTOR_CONFIG, report.dir / "collector_config.yml")
-
     # Clear old logfile. This is the only truncation: the collector container
     # is stopped at this point. During a run, phases read from byte offsets.
     LOGFILE.parent.mkdir(parents=True, exist_ok=True)
@@ -2024,7 +2022,11 @@ def run_setup(cfg: dict):
     generate_all_configs(routed_domains, server_ip, public_resolver, CONFIG_TEMPLATE_DIR, DOCKER_PATH)
     
     logger.info("[+] Starting docker compose")
+    COLLECTOR_CONFIG_USED.unlink(missing_ok=True)
     compose_up("essential")
+    # The collector's interface and transform thresholds belong to the run's results.
+    if COLLECTOR_CONFIG_USED.is_file():
+        shutil.copyfile(COLLECTOR_CONFIG_USED, report.dir / "collector_config.yml")
     time.sleep(5)
     start_monitoring(tunneling_domains)
 
