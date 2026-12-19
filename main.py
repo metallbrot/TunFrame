@@ -48,6 +48,7 @@ from config.dns_config_generator import generate_all_configs, BIND_SERVERS, RNDC
 from detection.reporting import RunReport, ReportLogHandler
 from detection.monitoring import MetricsSampler, ControlWatcher
 from detection.exfil_payload import DNSExfilPayload
+from detection.detector_requirements import installed_versions
 from detection.predetector import RulesSuspicious, parse_rules
 from detection.paxson_bound import PaxsonWindow, parse_compressors, window_case
 from detection.report_charts import build_report, fmt_bytes
@@ -1795,6 +1796,42 @@ def confirm_missing_pcaps(cfg: dict, report: RunReport) -> None:
     set_phase("setup")
 
 
+def confirm_skipped_detectors(skipped: dict, detectors: list, report: RunReport) -> None:
+    """Warn about detectors left out for missing packages (console and dashboard) and ask whether to continue.
+
+    Args:
+        skipped: ``{detector: [missing package, ...]}`` from ``load_detectors()``.
+        detectors: The detectors that were loaded.
+
+    Raises:
+        RunAborted: the user did not confirm, or no detector is left.
+    """
+    if not skipped:
+        return
+    for name, problems in skipped.items():
+        text = f"Detector {name} skipped, missing requirements: {', '.join(problems)}"
+        logger.warning(f"[!] WARNING: {text}")
+        report.add_warning(text)
+    logger.warning(f"[!] To install them: python3 scripts/install_detectors.py {' '.join(skipped)}")
+    reason = "missing detector requirements: " + ", ".join(skipped)
+    if not detectors:
+        raise RunAborted(f"{reason} (no detector left)")
+    set_phase("setup", "missing detector requirements - waiting for confirmation in the console")
+    if not ask_yes_no(f"[?] Continue without {', '.join(skipped)}?"):
+        raise RunAborted(reason)
+    logger.warning("[!] Continuing without the skipped detector(s)")
+    report.add_warning("Run continued without the skipped detector(s)")
+    set_phase("setup")
+
+
+def detector_libraries(detectors: list) -> dict:
+    """Installed versions of the packages each loaded detector declares, by detector directory."""
+    folders = {type(d).__module__.split(".")[2] for d in detectors
+               if type(d).__module__.startswith("detection.detectors.")}
+    return {folder: versions for folder in sorted(folders)
+            if (versions := installed_versions(DETECTOR_PATH / folder))}
+
+
 def run_setup(cfg: dict):
     """Setup phase: validate the config, load detectors, clean state, start docker containers.
 
@@ -1949,11 +1986,15 @@ def run_setup(cfg: dict):
     # Load the detectors and the global allowlist now, so a missing detector or
     # allowlist aborts the run before any container is started.
     logger.info("[+] Loading detectors...")
-    active_detectors = load_detectors(DETECTOR_PATH, active_detectors_list)
+    skipped_detectors = {}
+    active_detectors = load_detectors(DETECTOR_PATH, active_detectors_list, skipped=skipped_detectors)
     if rules.mode == "detector":
         # Pseudo-detector of the suspicious features, independent of detectors.active.
         active_detectors.append(RulesSuspicious(rules.alarm_on))
     logger.info(f"\n{len(active_detectors)} detectors loaded: {[type(d).__name__ for d in active_detectors]}\n")
+    confirm_skipped_detectors(skipped_detectors, active_detectors, report)
+    # The run report holds the same dict, so run.json gets the versions with its next write.
+    get_run_info()["detector_libraries"] = detector_libraries(active_detectors)
     global_allowlist = load_global_allowlist(global_allowlist_path, base_dir=CONFIG_PATH.parent)
     # Last check before containers are touched: it may wait for the user.
     confirm_missing_pcaps(cfg, report)

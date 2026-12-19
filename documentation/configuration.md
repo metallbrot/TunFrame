@@ -15,7 +15,7 @@ All settings are in `config.yaml` in the project root (not versioned); [`example
 
 | Key | Type | Description | Default |
 | --- | --- | --- | --- |
-| `detectors.active` | list of strings | Directory names under `detection/detectors/` to load (see [Writing a detector](detectors.md#writing-a-detector)). A listed detector that is missing or fails to load aborts the run | all detectors (failing ones are skipped) |
+| `detectors.active` | list of strings | Directory names under `detection/detectors/` to load (see [Writing a detector](detectors.md#writing-a-detector)). A listed detector that is missing or fails to load aborts the run; one with missing packages is skipped after a confirmation (see [Requirements](detectors.md#requirements)) | all detectors (failing ones are skipped) |
 
 ## Timing
 
@@ -170,7 +170,7 @@ The run aborts before any container starts when
 - a sweep has a key other than `name`, `parameter`, `values` and `domains`, or no non-empty `values` list,
 - two DNSExfiltrator configurations get the same name (e.g. a profile named `baseline`, or two sweeps that produce the same `<name>_<parameter>_<value>`),
 - a DNSExfiltrator configuration is named `benign_only` (with a benign-only window) or `tunnel_replay` (with a tunnel replay),
-- a detector listed in `detectors.active` is missing or fails to load,
+- a detector listed in `detectors.active` is missing or fails to load, or detectors lack [required packages](detectors.md#requirements) and you do not confirm to continue without them (or none is left),
 - the global allowlist file does not exist,
 - a pcap name (`traffic.benign.pcap`, `traffic.tunnel.pcap`, an entry of `traffic.tunnel.pcaps`) is not a file name or relative path inside `traffic.pcap_path` (absolute, containing `..`, starting with `-`, or with control characters), a `pps` is not a number ≥ 0, or an `expansion_factor` is not a number > 0,
 - `rules.block_after` is not an integer ≥ 0, `rules.predetector.mode` is not `off`, `predetector` or `detector`, or `rules.predetector.alarm_on` is not a non-empty list of known features,

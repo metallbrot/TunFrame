@@ -18,6 +18,7 @@ from detection.detector_base.feature_extraction import (
     is_dotted_label, line_channels, channel_total,
     DEFAULT_SUBDOMAIN_CASE, apply_subdomain_case_to_event,
 )
+from detection.detector_requirements import missing_requirements
 from detection.exfil_payload import NET_DOWN_BYTES
 from detection.predetector import Rules, SuspiciousCounts, annotate_suspicious
 from detection.protocol_filter import ProtocolFilter, LIVE
@@ -773,7 +774,7 @@ def request_peacetime_stop(reason: str) -> None:
     _peace_stop["reason"] = reason
     peacetime_stop_event.set()
 
-def load_detectors(detectors_path, active_detectors=None):
+def load_detectors(detectors_path, active_detectors=None, skipped=None):
     """Load and instantiate detectors from ``detectors_path``.
 
     Every subdirectory with a ``detector.py`` is a detector package. Only
@@ -784,9 +785,15 @@ def load_detectors(detectors_path, active_detectors=None):
     fails to import or instantiate aborts the run. Without an active list,
     a failing detector is logged with its traceback and skipped.
 
+    Missing packages are the exception if ``skipped`` is given: a detector whose
+    ``requirements.txt`` is not satisfied, or that imports a module that is not
+    installed, is left out and reported there, whether listed or not.
+
     Args:
         detectors_path: Directory containing one subdirectory per detector.
         active_detectors: Directory names to load, or None for all.
+        skipped: Dict that receives ``{directory name: [missing package, ...]}``;
+            None treats missing packages like any other load failure.
 
     Returns:
         list: Detector instances.
@@ -813,15 +820,26 @@ def load_detectors(detectors_path, active_detectors=None):
         found.add(folder)
         logger.info(f"✓ Loading: {folder}")
         try:
+            missing_packages = missing_requirements(folder_path)
+            if missing_packages:
+                if skipped is None:
+                    raise ImportError(f"missing packages: {', '.join(missing_packages)}")
+                skipped[folder] = missing_packages
+                continue
             module = importlib.import_module(f"detection.detectors.{folder}.detector")
             classes = [obj for _, obj in inspect.getmembers(module, inspect.isclass)
                        if obj.__module__ == module.__name__ and issubclass(obj, Detector)
                        and not inspect.isabstract(obj)]
             if not classes:
                 raise ImportError(f"no concrete Detector subclass in {folder}/detector.py")
-            for cls in classes:
-                detectors.append(cls())
+            detectors.extend([cls() for cls in classes])
         except Exception as e:
+            # A package the detector does not declare (or a local one, which has no version to check).
+            # A missing module of TunFrame or of the detector itself is a bug, not a missing package.
+            if (skipped is not None and isinstance(e, ModuleNotFoundError)
+                    and e.name and e.name.split(".")[0] != "detection"):
+                skipped[folder] = [f"module {e.name} (not installed)"]
+                continue
             logger.error(f"✗ Failed to load {folder}: {e}", exc_info=True)
             failures.append(folder)
 

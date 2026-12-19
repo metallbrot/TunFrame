@@ -6,12 +6,13 @@
 TunFrame/
 ├── main.py                        # Controller: setup, phases, windows, evaluation, results
 ├── example_config.yaml            # Template for config.yaml (config.yaml itself is not versioned)
-├── requirements.txt
+├── requirements.txt               # TunFrame's packages (detectors have their own requirements.txt)
 ├── config/
 │   ├── dns_config_generator.py    # BIND configs and rndc keys from the templates
 │   └── templates/                 # resolver, root and TLD named.conf templates
 ├── detection/
 │   ├── capture.py                 # Merges the per-interface traffic captures of a window
+│   ├── detector_requirements.py   # Checks the packages a detector declares
 │   ├── evaluate.py                # Detector loading, peacetime and wartime loops, allowlists
 │   ├── exfil_payload.py           # Decodes DNSExfiltrator traffic: init, data, dilution, net volume
 │   ├── paxson_bound.py            # Paxson bound: upper bound on the bytes tunnel queries (and responses) can carry
@@ -37,6 +38,7 @@ TunFrame/
 └── scripts/
     ├── dashboard.py               # Live dashboard (http://127.0.0.1:8050)
     ├── dashboard_static/          # Dashboard page, styles and charts
+    ├── install_detectors.py       # Installs the packages the detectors declare
     └── validate_paxson_bound.py   # Paxson bound vs. known payload of DNSExfiltrator windows
 ```
 
@@ -52,6 +54,7 @@ The suite runs without Docker. Run it after every change to `main.py`, `detectio
 | Module | Covers |
 | --- | --- |
 | `test_detector_base.py` | Confusion counts, leakage volumes, allowlist, `reset()`, feature helpers |
+| `test_detector_requirements.py` | Checking a detector's `requirements.txt`, skipping detectors with missing packages, the confirmation, `install_detectors.py` (pip is mocked) |
 | `test_wartime_evaluation.py` | Peacetime and wartime evaluation, stop reasons, malformed names, subdomain case, FPR without allowlist |
 | `test_rules.py` | Lossless query names, protocol filter and domain block (`tunnel_blocked`), suspicious features and the predetector modes |
 | `test_log_reader.py` | Collector log reader; timer and transfer-complete window ends, which catch up with the log first; a dashboard stop, which does not |
@@ -96,6 +99,8 @@ Both are self-contained Python re-implementations of the client and server logic
 The BIND and DNS-collector images in `docker/docker-compose.yml` are pinned by digest, so every run uses the same resolver and collector versions (the git commit in `run_info` identifies them). To update, pull the new image, take its digest from `docker image inspect --format '{{index .RepoDigests 0}}' <image>`, replace it in the compose file and rerun a short experiment.
 
 `pyppmd` is pinned for the [Paxson bound](detectors.md#paxson-bound): the PPMd implementation determines the compressed sizes. Its version is stored in every window file (`metadata.paxson_bound.versions`). `dnspython` (`requirements-dev.txt`) only builds the DNS messages of the tests.
+
+Packages of a detector do not belong in TunFrame's `requirements.txt` but in the detector's own, see [Requirements](detectors.md#requirements). `packaging` reads those files.
 
 Optional on the host: `editcap` (Wireshark) to cut the peacetime part off the benign pcap, see [Run lifecycle](run-lifecycle.md#2-peacetime-optional).
 

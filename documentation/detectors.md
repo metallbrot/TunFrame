@@ -5,7 +5,8 @@
 1. Create a directory under `detection/detectors/`, named after the method, with a `detector.py` in it. The name must be a valid Python package name (letters, digits, `_`; no `-` or spaces). Only `MarkAll` in `detection/detectors/` is versioned; your own detectors are ignored by git.
 2. In `detector.py`, subclass `Detector` from [`detection/detector_base/detector_base.py`](../detection/detector_base/detector_base.py) and implement `detect(logline)`. Add the [registered domain](#registered-domains) (`get_registered_domain(logline)`) to `self.alarms` when it should raise an alarm.
 3. Set up all internal state (windows, trackers, sketches, models) in `__init__`, after `super().__init__()`. `__init__` must work without arguments.
-4. Add the directory name to `detectors.active` in `config.yaml`, and install packages the detector needs into the same virtual environment.
+4. If the detector needs packages, list them in a `requirements.txt` next to `detector.py` and install them (see [Requirements](#requirements)).
+5. Add the directory name to `detectors.active` in `config.yaml`.
 
 ```python
 from detection.detector_base.detector_base import Detector
@@ -29,7 +30,24 @@ class ManyNames(Detector):
 
 A detector that judges every line on its own needs no `__init__`; see [`MarkAll`](../detection/detectors/MarkAll/detector.py).
 
-Only concrete `Detector` subclasses defined in `detector.py` itself are loaded; imported helper classes are ignored. Results are listed under the class name, `detectors.active` selects by directory name. A listed detector that is missing or fails to load aborts the run; without the list, every detector is loaded and failing ones are skipped with their traceback.
+Only concrete `Detector` subclasses defined in `detector.py` itself are loaded; imported helper classes are ignored. Results are listed under the class name, `detectors.active` selects by directory name. A listed detector that is missing or fails to load aborts the run; without the list, every detector is loaded and failing ones are skipped with their traceback. Missing packages are handled differently, see below.
+
+### Requirements
+
+TunFrame and the detectors share one virtual environment, but their packages are installed separately: TunFrame's from `requirements.txt` in the repository root, a detector's from its own optional `detection/detectors/<Name>/requirements.txt`.
+
+```bash
+python3 scripts/install_detectors.py                # detectors.active of config.yaml, or all detectors without that list
+python3 scripts/install_detectors.py ManyNames      # by directory name
+python3 scripts/install_detectors.py --dry-run      # only show what pip would install
+```
+
+- **One resolution.** The script passes TunFrame's `requirements.txt` and the files of all chosen detectors to a single `pip install`. Installed packages that fit stay as they are; packages that contradict TunFrame's pins (`tldextract`, `pyppmd`) or another chosen detector make pip stop with an error.
+- **Pin what determines the results**, e.g. the `scikit-learn` version a pickled model was trained with. The installed versions of the listed packages are stored in `run_info.detector_libraries` of every run.
+- **Local packages** (e.g. a C extension in the detector's directory) are written relative to the repository root: `./detection/detectors/<Name>/<package>`.
+- **Conflicting detectors** cannot share a run. Create a second virtual environment, install TunFrame and one of the detectors there, and run them separately.
+
+At the start of a run, TunFrame compares each file with the installed packages. A detector with a missing package or a wrong version is **skipped**, and so is one that imports a module that is not installed (a package missing from its file, or a local one). The console and the dashboard name the detectors and packages, and the console asks whether to continue without them. Anything but `y` (or no interactive console) aborts the run, and so does a run with no detector left. Lines with pip options (`-r other.txt`), bare paths and bare URLs are installed but not checked at the start.
 
 ### Rules for state
 

@@ -3,5 +3,7 @@ tldextract==5.4.0
 PyYAML
 fqdn
 matplotlib
+# Checks the detectors' own requirements.txt files (detection/detector_requirements.py)
+packaging
 # Pinned: Paxson bound (detection/paxson_bound.py). The PPMd compressor determines the compressed sizes.
 pyppmd==1.3.1

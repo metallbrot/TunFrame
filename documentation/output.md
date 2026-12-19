@@ -43,7 +43,7 @@ Replaced atomically, so the dashboard can read it while the run is going. Main f
 | `config_groups` | Group of every window: `Benign-only`, `Tunnel replay`, `Baseline`, the sweep name, or `Profiles`, with the sweep parameter and value |
 | `configs` | One entry per finished window: status, reason, file, start and end, `dataset_statistics` (without the detail lists `paxson_groups`, `paxson_down_groups` and `dropped_names`, which stay in the window file; `paxson_group_count`, `paxson_down_group_count` and `dropped_domains` give their size), `wartime_end`, and a per-detector summary (main metrics, `fp_domains_per_hour`, `allowlist_size`, `total_alarms`, up to ten falsely flagged domains; in the benign-only window also `fpr_global_allowlist`, `fp_global_allowlist`, `fpr_no_allowlist`, `fp_no_allowlist`) |
 | `current` | The running window: name, index, parameters, log offsets |
-| `warnings` | Warnings shown above the run in the dashboard (e.g. a missing pcap), each with `time` and `text` |
+| `warnings` | Warnings shown above the run in the dashboard (e.g. a missing pcap or a skipped detector), each with `time` and `text` |
 | `timing` | `replay_duration`, `dnsexfiltrator_duration`, `wartime_duration` (each `null` with `until_finished`), `peacetime_duration`, `benign_only_duration`, in seconds |
 | `run_info`, `complete_config` | As in the window files |
 
@@ -60,7 +60,7 @@ Each file in `configs/` contains `metadata` and `detectors`.
 | `metadata.traffic_config` | Benign and tunnel replay settings, the window's tunneling domains and those that appeared |
 | `metadata.dnsexfiltrator_config` | The exact configuration of a DNSExfiltrator window |
 | `metadata.dataset_statistics` | See below |
-| `metadata.run_info` | Git commit and dirty flag, Python, library and Docker versions |
+| `metadata.run_info` | Git commit and dirty flag, Python, library and Docker versions, and `detector_libraries`: per loaded detector directory the installed versions of the packages in its [`requirements.txt`](detectors.md#requirements) |
 | `metadata.complete_config` | The full `config.yaml` |
 | `metadata.paxson_bound` | Parameters of the Paxson bound: compressors and their settings, time resolution, grouping, library versions, and per tunnel domain the letter-case decision with its reason (see [Detectors and metrics](detectors.md#paxson-bound)) |
 | `detectors` | Per-detector results, see [Detectors and metrics](detectors.md#metrics) |
