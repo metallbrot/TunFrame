@@ -41,10 +41,10 @@ warnings.filterwarnings('ignore', category=UserWarning, module='sklearn')
 PROJECT_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from detection.evaluate import load_detectors, run_peacetime, run_wartime, generate_allowlists, save_results, load_global_allowlist, allowlist_shadows, attach_allowlist_variants, wartime_stop_event, transfer_complete_event, request_wartime_stop, reset_wartime_stop, peacetime_stop_event, request_peacetime_stop, reset_peacetime_stop, peacetime_done, cfg_safe_get, format_duration, finish_window, clear_window_finish
+from detection.evaluate import cache_filter_flags, run_cache_ablation, load_detectors, run_peacetime, run_wartime, generate_allowlists, save_results, load_global_allowlist, allowlist_shadows, attach_allowlist_variants, wartime_stop_event, transfer_complete_event, request_wartime_stop, reset_wartime_stop, peacetime_stop_event, request_peacetime_stop, reset_peacetime_stop, peacetime_done, cfg_safe_get, format_duration, finish_window, clear_window_finish
 from detection.detector_base.readfile import readjson, log_end_offset
 from detection.detector_base.feature_extraction import normalize_name, normalize_tunneling_domains, get_registered_domain, parse_subdomain_case
-from config.dns_config_generator import generate_all_configs, BIND_SERVERS, RNDC_CONTAINER_KEY_PATH
+from config.dns_config_generator import generate_all_configs, BIND_SERVERS, RNDC_CONTAINER_KEY_PATH, ROOT_QUERY_LOG
 from config.network_model import NetworkModel, parse_network_model, read_cache_limits
 from detection.reporting import RunReport, ReportLogHandler, write_json_atomic
 from detection.monitoring import MetricsSampler, ControlWatcher
@@ -54,6 +54,7 @@ from detection.predetector import RulesSuspicious, parse_rules
 from detection.paxson_bound import PaxsonWindow, parse_compressors, window_case
 from detection.report_charts import build_report, fmt_bytes
 from detection.capture import merge_pcaps
+from detection.shadow_cache import LiveValidation, ShadowCache
 from tools.pcap_remap import RemapError, Replay, read_keeplist, remap_run
 
 CONFIG_PATH = PROJECT_ROOT / "config.yaml"
@@ -71,6 +72,8 @@ COLLECTOR_CONFIG = DOCKER_PATH / "dns-collector" / "config" / "config.yml"
 COLLECTOR_CONFIG_USED = COLLECTOR_CONFIG.with_name("config.generated.yml")
 # DNSExfiltrator server output, appended across configurations (see docker_exec_bg_logged).
 SERVER_LOG = DOCKER_PATH / "dnsexfiltrator-server" / "volume" / "logs" / "server.log"
+# Queries the resolver forwarded for tunnel domains (network_model.shadow_cache.validate_live).
+ROOT_QUERIES = DOCKER_PATH / "root-simulator" / "cache" / ROOT_QUERY_LOG
 CLIENT_LOG = DOCKER_PATH / "dnsexfiltrator-client" / "data" / "logs" / "client.log"
 MONITORED_CONTAINERS = ("resolver", "root-simulator", "tld-simulator", "dnscollector", "pcap-replayer",
                         "dnsexfiltrator-server", "dnsexfiltrator-client")
@@ -217,6 +220,7 @@ def docker_exec_bg_logged(container: str, logfile: str, *tool_cmd: str, check: b
 
 # Settings of network_model and detectors.cache_filter; run_setup() replaces them with the configured ones.
 NETWORK_MODEL = NetworkModel(remap=False, shadow_cache=False, validate_live=False, flush_all_caches=False)
+SHADOW_CACHE = None   # ShadowCache of the current run, or None (network_model.shadow_cache.enabled: false)
 
 
 def flush_tunnel_cache(domains) -> bool:
@@ -229,11 +233,16 @@ def flush_tunnel_cache(domains) -> bool:
     client aborts with WrongAck. With ``network_model.flush_all_caches`` the
     whole cache goes (``rndc flush``), so every window starts with empty
     caches; otherwise only the tunnel domains (``rndc flushtree``) and cached
-    benign answers stay.
+    benign answers stay. The shadow cache is flushed the same way.
 
     Returns:
         bool: True if every flush succeeded.
     """
+    if SHADOW_CACHE is not None:
+        if NETWORK_MODEL.flush_all_caches:
+            SHADOW_CACHE.flush()
+        else:
+            SHADOW_CACHE.flush_domains(domains)
     commands = ([("flush",)] if NETWORK_MODEL.flush_all_caches
                 else [("flushtree", str(domain)) for domain in domains])
     ok = True
@@ -653,14 +662,60 @@ def config_rules(cfg: dict):
                        cfg_safe_get(cfg, ['rules', 'predetector', 'alarm_on']))
 
 
-def paxson_window_for(cfg: dict, domains, source: str, encoding: str = None) -> PaxsonWindow:
+def paxson_window_for(cfg: dict, domains, source: str, encoding: str = None,
+                      cache_filter: bool = None) -> PaxsonWindow:
     """Paxson collector for a window's tunnel domains.
+
+    ``cache_filter``: the cached-query filter (§6.1), by default on unless
+    ``detectors.cache_filter`` is ``none``.
 
     ``source`` is ``dnsexfiltrator`` (the domains carry one transfer, case
     follows the encoding), ``replay`` or ``other``; see ``resolve_case()``.
     """
     return PaxsonWindow(window_case(domains, config_subdomain_case(cfg), source, encoding),
-                        one_transfer=source == "dnsexfiltrator", compressors=config_paxson_compressors(cfg))
+                        one_transfer=source == "dnsexfiltrator", compressors=config_paxson_compressors(cfg),
+                        cached_query_filter=(NETWORK_MODEL.effective_cache_filter != "none" if cache_filter is None
+                                             else cache_filter))
+
+
+def ablate_cache_filter(detectors: list, results: list, counts: dict, log_generator, start_offset: int,
+                        shadow, paxson: PaxsonWindow, tunneling_domains: set, global_allowlist: set, **kwargs) -> bool:
+    """Evaluate the finished window again with the cache filter inverted, see ``run_cache_ablation()``.
+
+    Skipped without a shadow cache and for a window the user ended.
+
+    Returns:
+        bool: ``False`` if Ctrl+C was pressed meanwhile; the run must then end.
+    """
+    if shadow is None or counts.get("interrupted") or counts.get("stop_reason") in USER_END_REASONS:
+        return True
+    if counts.get("cached_queries"):
+        logger.info(f"[+] Cache filter ablation: evaluating the window's log again ({counts['cached_queries']} of "
+                    f"{counts['total_queries']} queries cached)")
+    inverted = PaxsonWindow(paxson.case_by_domain, one_transfer=paxson.one_transfer, compressors=paxson.compressors,
+                            cached_query_filter=not paxson.cached_query_filter)
+    set_phase("evaluation", "cache filter ablation")   # not "wartime": a dashboard skip would hit the next window
+    try:
+        return run_cache_ablation(
+            detectors, results, counts, log_generator.path, start_offset, log_generator.offset, tunneling_domains,
+            global_allowlist, cache_filter_flags(detectors, NETWORK_MODEL.effective_cache_filter), shadow, inverted,
+            **kwargs)
+    except KeyboardInterrupt:   # while the detectors load: the window itself is complete and gets saved
+        return False
+
+
+def log_cache_statistics(counts: dict) -> None:
+    """Console lines on the shadow cache of a window and its validation against BIND."""
+    if "cached_queries" in counts:
+        logger.info(f"[+] Shadow cache: {counts['cached_queries']} of {counts['total_queries']} queries cached "
+                    f"({counts['tunnel_cached_queries']} of {counts['tunnel_queries']} tunnel queries)")
+    check = counts.get("cache_validation")
+    if check and not check["available"]:
+        logger.warning("[!] Shadow cache not validated: the simulated root server logged no query")
+    elif check:
+        share = lambda value: "–" if value is None else f"{value:.1%}"
+        logger.info(f"[+] Shadow cache against BIND ({check['queries']} live tunnel queries): precision "
+                    f"{share(check['precision'])}, recall {share(check['recall'])}, agreement {share(check['agreement'])}")
 
 
 def config_expansion_factor(config: dict) -> float:
@@ -1314,7 +1369,9 @@ def build_and_save_metadata(
                 "tunnel_net_down_method", "dropped_lines", "dropped_queries", "dropped_tunnel_lines",
                 "dropped_other_domains_lines", "dropped_names",
                 "protocol_violation_lines", "protocol_violations_by_rule", "domain_blocked_lines", "blocked_domains",
-                "suspicious_lines", "suspicious_features") if key in counts},
+                "suspicious_lines", "suspicious_features",
+                "cached_queries", "tunnel_cached_queries", "paxson_cached_filtered", "paxson_bound_ablation",
+                "cache_validation") if key in counts},
             "unique_domains": len(alldomains),
             "logfile": str(LOGFILE)
         },
@@ -1937,9 +1994,12 @@ def run_setup(cfg: dict):
                 public_resolver, global_allowlist, active_detectors, results_file,
                 dnsexfil_configs)
     """
-    global RESULTS_DIR, NETWORK_MODEL
+    global RESULTS_DIR, NETWORK_MODEL, SHADOW_CACHE
     check_config_keys(cfg)
     NETWORK_MODEL = parse_network_model(cfg)
+    # The run starts with empty caches: BIND's live in memory and its containers are started anew.
+    SHADOW_CACHE = (ShadowCache(read_cache_limits(CONFIG_TEMPLATE_DIR / "resolver.conf"))
+                    if NETWORK_MODEL.shadow_cache else None)
     RESULTS_DIR = resolve_results_dir(cfg)
     report = start_run_report(cfg)
     logger.info(f"[+] Run directory: {report.dir}")
@@ -2113,7 +2173,8 @@ def run_setup(cfg: dict):
     clear_tool_logs()
 
     write_docker_env(pcap_directory(cfg))
-    generate_all_configs(routed_domains, server_ip, public_resolver, CONFIG_TEMPLATE_DIR, DOCKER_PATH)
+    generate_all_configs(routed_domains, server_ip, public_resolver, CONFIG_TEMPLATE_DIR, DOCKER_PATH,
+                         log_root_queries=NETWORK_MODEL.shadow_cache and NETWORK_MODEL.validate_live)
     
     logger.info("[+] Starting docker compose")
     COLLECTOR_CONFIG_USED.unlink(missing_ok=True)
@@ -2185,7 +2246,9 @@ def run_peacetime_phase(
             # Run peacetime (will block until stop event is set)
             peace_logcount, alldomains = run_peacetime(active_detectors, log_generator, tunneling_domains_set,
                                                        subdomain_case=config_subdomain_case(cfg),
-                                                       rules=config_rules(cfg))
+                                                       rules=config_rules(cfg), shadow=SHADOW_CACHE,
+                                                       drop_cached=cache_filter_flags(
+                                                           active_detectors, NETWORK_MODEL.effective_cache_filter))
         finally:
             peace_timer.cancel()
         
@@ -2440,8 +2503,14 @@ def run_wartime_phase(
             logger.info(f"[+] Wartime started: Running for {format_duration(duration)}...")
         set_phase("wartime", "benign only" if benign else "tunnel replay" if tunnel_pcap else "")
 
+        # Every window starts with empty caches (network_model.flush_all_caches).
+        if NETWORK_MODEL.flush_all_caches:
+            flush_tunnel_cache(ground_truth)
+        shadow_at_start = SHADOW_CACHE.copy() if SHADOW_CACHE is not None else None
+
         # Fresh generator, starting where this window began in the log
-        window_log_generator = readjson(str(LOGFILE), start_offset=log_end_offset(LOGFILE))
+        window_offset = log_end_offset(LOGFILE)
+        window_log_generator = readjson(str(LOGFILE), start_offset=window_offset)
 
         RUN_CONTROL.open_window()
         war_timer = PhaseTimer(wartime_stop_event, duration).start()
@@ -2468,6 +2537,8 @@ def run_wartime_phase(
         # global allowlist only see the same lines, for the FPR of each allowlist variant.
         shadows, shadow_plan = allowlist_shadows(active_detectors, global_allowlist) if benign else ([], [])
 
+        paxson = paxson_window_for(cfg, ground_truth, "replay" if tunnel_pcap else "other")
+
         # Run the window (blocks until its stop event is set or all tunnels are
         # detected). The TN/FPR universe is the set of domains seen in this window only.
         try:
@@ -2475,10 +2546,12 @@ def run_wartime_phase(
                 active_detectors + shadows, window_log_generator, ground_truth, global_allowlist,
                 expansion_factor=factor,
                 subdomain_case=config_subdomain_case(cfg),
-                paxson=paxson_window_for(cfg, ground_truth, "replay" if tunnel_pcap else "other"),
+                paxson=paxson,
                 transfer_event=transfer_complete_event if until_finished else None,
                 stop_when_all_detected=not until_finished,
                 rules=config_rules(cfg),
+                shadow=SHADOW_CACHE,
+                drop_cached=cache_filter_flags(active_detectors + shadows, NETWORK_MODEL.effective_cache_filter),
             )
         finally:
             war_timer.cancel()
@@ -2495,6 +2568,11 @@ def run_wartime_phase(
 
         end_timestamp = datetime.now()
         counts["window_seconds"] = round((end_timestamp - window_start).total_seconds(), 1)
+        log_cache_statistics(counts)
+        ablated = ablate_cache_filter(
+            active_detectors, results, counts, window_log_generator, window_offset, shadow_at_start, paxson,
+            ground_truth, global_allowlist, expansion_factor=factor, subdomain_case=config_subdomain_case(cfg),
+            rules=config_rules(cfg))
         if benign:
             add_false_alarm_rates(results, counts["window_seconds"])
             if counts.get("tunnel_queries"):
@@ -2535,7 +2613,7 @@ def run_wartime_phase(
             status_reason=("Ctrl+C during wartime; partial window" if counts.get("interrupted")
                            else USER_END_REASONS.get(counts.get("stop_reason"), ""))
         )
-        if counts.get("interrupted"):
+        if counts.get("interrupted") or not ablated:
             raise KeyboardInterrupt
 
     # Benign-only window (optional): peacetime -> benign-only -> tunnel windows.
@@ -2793,6 +2871,13 @@ def run_wartime_phase(
                 logger.info("[+] Flushed every DNS cache" if NETWORK_MODEL.flush_all_caches
                             else f"[+] Flushed cached answers for {', '.join(domains)}")
 
+            shadow_at_start = SHADOW_CACHE.copy() if SHADOW_CACHE is not None else None
+            validation = None
+            if SHADOW_CACHE is not None and NETWORK_MODEL.validate_live:
+                validation = LiveValidation({normalize_name(d) for d in domains}, ROOT_QUERIES,
+                                            log_end_offset(ROOT_QUERIES))
+                SHADOW_CACHE.observer = validation.observe
+
             # Record where this configuration starts in the log BEFORE starting
             # DNSExfiltrator; the log is never truncated while the collector runs.
             config_offset = log_end_offset(LOGFILE)
@@ -3045,6 +3130,7 @@ def run_wartime_phase(
                         + ("running until the file has arrived..." if dnsexfil_duration is None
                            else f"Running for {format_duration(dnsexfil_duration)}..."))
 
+            paxson = paxson_window_for(cfg, config_tunneling_domains_set, "dnsexfiltrator", config.get('encoding'))
             # Run wartime detection for this specific configuration with clean state
             try:
                 results, logcount, tunnel_count, seen_tunnels, config_alldomains, counts = run_wartime(
@@ -3053,10 +3139,11 @@ def run_wartime_phase(
                     transfer_event=transfer_complete_event if stop_on_transfer else None,
                     payload=exfil_payload_for(config),
                     subdomain_case=config_subdomain_case(cfg),
-                    paxson=paxson_window_for(cfg, config_tunneling_domains_set, "dnsexfiltrator",
-                                             config.get('encoding')),
+                    paxson=paxson,
                     stop_when_all_detected=dnsexfil_duration is not None,
                     rules=config_rules(cfg),
+                    shadow=SHADOW_CACHE,
+                    drop_cached=cache_filter_flags(active_detectors, NETWORK_MODEL.effective_cache_filter),
                 )
             finally:
                 war_timer.cancel()
@@ -3087,6 +3174,15 @@ def run_wartime_phase(
             
             # Build metadata and save results for this configuration
             config_end_timestamp = datetime.now()
+            if validation is not None:
+                SHADOW_CACHE.observer = None
+                counts["cache_validation"] = validation.finish()
+            log_cache_statistics(counts)
+            ablated = ablate_cache_filter(
+                active_detectors, results, counts, config_log_generator, config_offset, shadow_at_start, paxson,
+                config_tunneling_domains_set, global_allowlist, payload=exfil_payload_for(config),
+                expansion_factor=config_expansion_factor(config), subdomain_case=config_subdomain_case(cfg),
+                rules=config_rules(cfg))
             user_end = USER_END_REASONS.get(counts.get("stop_reason"))
             # Every detector alarming on every tunnel domain ends the window on purpose,
             # usually before the file has arrived: that is not a failed transfer.
@@ -3144,7 +3240,7 @@ def run_wartime_phase(
                                if tunnel_blocked
                                else "")
             )
-            if counts.get("interrupted"):
+            if counts.get("interrupted") or not ablated:
                 raise KeyboardInterrupt
             
             logger.info(f"[+] Completed configuration: {config_name}")

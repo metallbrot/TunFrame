@@ -42,7 +42,9 @@ SUMMARY_KEYS = (
 )
 # Copied only where present (benign-only window): the same detector with the global allowlist
 # only and without allowlist (detection/evaluate.py, allowlist_shadows()).
-VARIANT_SUMMARY_KEYS = ("fpr_global_allowlist", "fp_global_allowlist", "fpr_no_allowlist", "fp_no_allowlist")
+VARIANT_SUMMARY_KEYS = ("fpr_global_allowlist", "fp_global_allowlist", "fpr_no_allowlist", "fp_no_allowlist",
+                        # with a shadow cache (run_cache_ablation())
+                        "cached_lines_withheld", "cache_ablation")
 # Per-group and per-name details stay in the window file (configs/); run.json, which the dashboard
 # polls, keeps only their size.
 DETAIL_STATISTICS = ("paxson_groups", "paxson_down_groups", "dropped_names")

@@ -32,7 +32,12 @@ class Detector(ABC):
     ``reset()`` runs a detector's ``__init__`` again before every window, so
     all internal state (windows, trackers, sketches) must live on the instance
     and be set up there. Mutable module or class variables are not reset.
+
+    ``drops_cached_queries``: set to ``True`` in a detector whose method drops
+    queries answered from the resolver's cache (Paxson et al., §6.1). With
+    ``detectors.cache_filter: per_detector`` only those detectors do.
     """
+    drops_cached_queries = False
 
     def __new__(cls, *args, **kwargs):
         # Remembered for reset(), which calls __init__ again with the same arguments.
@@ -70,6 +75,7 @@ class Detector(ABC):
         self.processed_lines = 0
         self.detect_calls = 0
         self.alarmed_lines_skipped = 0
+        self.cached_lines_withheld = 0
         self.tunneling_missed = 0
         self.tunneling_missed_responses = 0
         self.lv_up = 0
@@ -85,7 +91,13 @@ class Detector(ABC):
         # Domains flagged by the predetector (rules.predetector.mode: predetector), not by detect().
         self.rule_alarms = set()
 
-    def process_line(self, logline: dict, istunnel: bool):
+    def process_line(self, logline: dict, istunnel: bool, withhold: bool = False):
+        """Count one line and give it to ``detect()`` unless its domain is allowlisted or already flagged.
+
+        ``withhold``: the cache filter drops the line for this detector. It
+        does not reach ``detect()`` but counts as passed like any other line,
+        so leak volumes stay comparable between detectors.
+        """
         if self.start_time is None:
             self.start_time = time.time()
 
@@ -112,10 +124,14 @@ class Detector(ABC):
             # skip detect() and add neither runtime nor detector state.
             self.alarmed_lines_skipped += 1
         else:
-            start = time.time()
-            self.detect(logline)
-            timediff = time.time() - start
-            self.detect_calls += 1
+            timediff = 0.0
+            if withhold:
+                self.cached_lines_withheld += 1
+            else:
+                start = time.time()
+                self.detect(logline)
+                timediff = time.time() - start
+                self.detect_calls += 1
             
             if istunnel and domain not in self.alarms:
                 if is_response(logline):

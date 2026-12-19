@@ -612,6 +612,51 @@ def _benign_section(benign: dict, completed: list, detectors: list, swatch) -> s
     return "".join(parts)
 
 
+def _cache_section(configs: list, detectors: list, swatch) -> str:
+    """HTML of the shadow cache: cached queries, agreement with BIND, results with and without the cache filter."""
+    e = html.escape
+    configs = [c for c in configs if "cached_queries" in (c.get("dataset_statistics") or {})]
+    if not configs:
+        return ""
+    parts = ["<h2>Shadow cache</h2><div class='card'><table><tr><th class='l'>Window</th><th>Queries</th><th>Cached</th>"
+             "<th>Tunnel queries cached</th><th>Live queries checked</th><th>Precision</th><th>Recall</th><th>Agreement</th>"
+             "<th>Paxson bound with filter</th><th>without</th></tr>"]
+    for c in configs:
+        stats = c["dataset_statistics"]
+        total, cached, check = stats.get("total_queries") or 0, stats["cached_queries"], stats.get("cache_validation") or {}
+        checked = check if check.get("available") else {}
+        bound = stats.get("paxson_bound_ablation") or {}
+        parts.append(f"<tr><td class='l'>{e(c['name'])}</td><td>{total}</td>"
+                     f"<td>{cached}{f' ({100 * cached / total:.1f}%)' if total else ''}</td>"
+                     f"<td>{stats.get('tunnel_cached_queries', '–')}</td><td>{checked.get('queries', '–')}</td>"
+                     + "".join(f"<td>{_fmt(checked.get(key))}</td>" for key in ("precision", "recall", "agreement"))
+                     + f"<td>{_bytes(bound.get('with_filter'))}</td><td>{_bytes(bound.get('without_filter'))}</td></tr>")
+    parts.append("</table><p class='sub'>Cached: queries the modelled resolver would have answered from its cache. "
+                 "Precision, recall and agreement compare these marks with the queries BIND forwarded to the simulated "
+                 "root server; only live DNSExfiltrator queries pass BIND, replayed ones cannot be checked. "
+                 "– : nothing to check, or no query in the class.</p></div>")
+
+    rows = []
+    for c in configs:
+        for d in detectors:
+            pair = next((r["cache_ablation"] for r in c.get("detectors", [])
+                         if r["detector"] == d and r.get("cache_ablation")), None)
+            if pair:
+                on, off = pair["with_filter"], pair["without_filter"]
+                rows.append(f"<tr><td class='l'>{e(c['name'])}</td><td class='l'>{swatch(d)}{e(d)}</td>"
+                            + "".join(f"<td>{_fmt(side.get(key), digits)}</td>" for key, digits in
+                                      (("f1", 3), ("recall", 3), ("fpr", 5)) for side in (on, off))
+                            + "".join(f"<td>{_bytes(side.get('net_up_bytes'))}</td>" for side in (on, off)) + "</tr>")
+    if rows:
+        parts.append("<h3>Cache filter: with / without</h3><div class='card'><table><tr><th class='l'>Window</th>"
+                     "<th class='l'>Detector</th>" + "".join(f"<th>{name} with</th><th>without</th>"
+                                                              for name in ("F1", "Recall", "FPR", "ULV")) + "</tr>"
+                     + "".join(rows) + "</table><p class='sub'>The same log lines evaluated twice, once with the cached "
+                     "queries withheld from the detector. ULV is exact for DNSExfiltrator; in replays it is the Paxson "
+                     "bound, with and without the cached-query filter.</p></div>")
+    return "".join(parts)
+
+
 def _config_ranking(completed: list, detectors: list, groups: dict) -> str:
     """HTML table: tunnel configurations by the data they exfiltrated across all detectors."""
     e = html.escape
@@ -722,6 +767,7 @@ def render_html(run_dir: Path, state: dict, charts: list) -> Path:
                      f"<td class='l'>{e(_uploaded(stats))}</td><td>{_rate(stats)}</td>"
                      f"<td class='l'><a href='{e(c['file'])}'>{e(c['file'])}</a></td></tr>")
     parts.append("</table></div>")
+    parts.append(_cache_section(configs, detectors, swatch))
 
     for section, title, wide in (("bars", "Metrics by configuration", True),
                                  ("heatmaps", "Heatmaps: detector × configuration", True),
