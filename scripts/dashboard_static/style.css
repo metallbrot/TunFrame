@@ -104,14 +104,12 @@ tr.is-current td { background:var(--surface-2); }
 tr.group-row td { background:var(--surface-2); color:var(--ink-2); font-weight:700; text-transform:uppercase;
   letter-spacing:.06em; font-size:11px; }
 tr.group-row .small { text-transform:none; letter-spacing:0; }
+/* measure behind a leaked volume; fixed width so the numbers of a column stay aligned */
+.src { display:inline-block; width:44px; text-align:left; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; font-size:11px; font-weight:400; }
+.src-exact { color:var(--good); } .src-paxson { color:var(--warning); }
 .swatch { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:-1px; }
 .tag { display:inline-block; font-size:10px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; padding:0 5px;
   border:1px solid var(--critical); color:var(--critical); border-radius:3px; margin-left:6px; }
-
-/* protocol filter: one table per window */
-.rules-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:4px 16px; }
-.rules-grid h3 { overflow-wrap:anywhere; }
-.rules-grid td.wrap { white-space:normal; overflow-wrap:anywhere; text-align:left; }
 
 /* charts */
 .chart { position:relative; width:100%; min-height:40px; }
