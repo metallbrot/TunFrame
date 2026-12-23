@@ -103,7 +103,7 @@ detectors:
 - `detect()` is called for every DNS query and response. Raise an alarm by adding the registered domain to `self.alarms`; TunFrame does the allowlisting, timing and metrics.
 - **Every window starts with a newly initialised detector:** TunFrame runs `__init__` again, so nothing learned in peacetime or an earlier window carries over, except the allowlist.
 
-[Writing a detector](documentation/detectors.md#writing-a-detector) has the full rules, the available fields and helpers, and how to try a detector without Docker.
+[Writing a detector](documentation/detectors.md#writing-a-detector) has the full rules, the available fields and helpers, and how to try a detector without Docker. The [Feature extraction API](documentation/feature-extraction.md) lists every helper function and has a template to adapt.
 
 ## Documentation
 
@@ -115,6 +115,7 @@ detectors:
 | [Configuration](documentation/configuration.md) | Every `config.yaml` key, validation, examples |
 | [DNSExfiltrator](documentation/dnsexfiltrator.md) | The modified exfiltration tool and how TunFrame drives it |
 | [Detectors and metrics](documentation/detectors.md) | Writing a detector, its lifecycle, every metric |
+| [Feature extraction API](documentation/feature-extraction.md) | The interface for detectors: helper functions and a template |
 | [Dashboard and report](documentation/dashboard.md) | The live dashboard and `report.html` |
 | [Output](documentation/output.md) | The run directory and the results files |
 | [Development](documentation/development.md) | Project structure, tests, adding a tunneling tool |
