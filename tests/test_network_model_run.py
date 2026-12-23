@@ -76,7 +76,8 @@ def run(tmp_path, monkeypatch, suffix="", **network_model):
     tunnel = [p for i in range(40) for p in lookup(i, CLIENTS[0], "10.0.0.53", f"{i % 30:08x}.tunnel.com", i + 1)]
     write_pcap(pcaps / "tunnel.pcap", tunnel)
     if suffix:
-        pr.remap_run(pr.Replay(pcaps / "benign.pcap"), [pr.Replay(pcaps / "tunnel.pcap", None, ("tunnel.com",))])
+        pr.remap_run(pr.Replay(pcaps / "benign.pcap"), [pr.Replay(pcaps / "tunnel.pcap", None, ("tunnel.com",))],
+                     window_seconds=60)
     config = {"global": {"name": "model"}, "detectors": {"active": ["MarkAll"], "cache_filter": "all"},
               "timing": {"peacetime_duration": "1s", "benign_only_duration": "1s", "replay_duration": "until_finished"},
               "traffic": {"pcap_path": str(pcaps), "benign": {"enabled": True, "pcap": f"benign{suffix}.pcap"},
@@ -118,7 +119,7 @@ def test_run_with_remapping_and_shadow_cache(tmp_path, monkeypatch):
 
     clients = {e["network"]["query-ip"] for e in lines}
     assert all(pr.ipaddress.ip_address(ip) in CLIENT_NETWORK for ip in clients)
-    assert len(clients) == 10 and TUNNEL_CLIENT_IP in clients     # the tunnel hides behind a benign host
+    assert len(clients) == 11 and TUNNEL_CLIENT_IP in clients     # the tunnel pcap's client is a host of its own
     assert {e["network"]["response-ip"] for e in lines} == {RESOLVER_IP}
     # Every packet of a replay is logged once.
     assert max(Counter((e["dnstap"]["timestamp-rfc3339ns"], e["extracted"]["dns_payload"]) for e in lines).values()) == 1
@@ -126,7 +127,7 @@ def test_run_with_remapping_and_shadow_cache(tmp_path, monkeypatch):
     benign, _ = window(run_dir, "benign_only")
     tunnel, detectors = window(run_dir, "tunnel_replay")
     assert benign["tunnel_queries"] == 0 and 0 < benign["cached_queries"] < benign["total_queries"]
-    # Ground truth is the domain: the chosen benign host shares the tunnel client's address.
+    # Ground truth is the domain, never an address.
     assert (tunnel["tunnel_queries"], tunnel["tunnel_cached_queries"]) == (40, 10)
     assert detectors["MarkAll"]["true_positives_list"] == ["tunnel.com"]
     assert set(detectors["MarkAll"]["cache_ablation"]) == {"with_filter", "without_filter"}

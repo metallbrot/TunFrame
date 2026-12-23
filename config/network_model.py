@@ -13,7 +13,7 @@ from pathlib import Path
 CLIENT_NETWORK = ipaddress.ip_network("172.16.0.0/16")
 GATEWAY_IP = "172.16.0.1"
 RESOLVER_IP = "172.16.0.2"
-TUNNEL_CLIENT_IP = "172.16.40.40"   # dnsexfiltrator-client; the chosen benign host gets the same address
+TUNNEL_CLIENT_IP = "172.16.40.40"   # dnsexfiltrator-client; the chosen benign host gets the same address, replayed tunnels do not
 
 CACHE_FILTERS = ("per_detector", "all", "none")
 

@@ -13,9 +13,10 @@ address by accident::
 
 1. every address gets a role (server, client, forwarder); a pcap recorded
    behind a resolver does not fit the vantage point and is rejected,
-2. one benign client, chosen by seed, gets the tunnel client's address, so the
-   tunnel hides in the traffic of an ordinary host,
-3. every other client gets its own address, every server becomes the resolver
+2. one benign client, chosen by seed, gets the address of the live
+   DNSExfiltrator client, so that tunnel hides in the traffic of an ordinary host,
+3. every other client, also every client of a tunnel pcap, gets its own
+   address, every server becomes the resolver
    (``--benign-hosts N`` merges the benign clients into N hosts before step 2),
 4. ``tcprewrite`` rewrites the addresses; the result is checked packet by packet.
 
@@ -370,13 +371,13 @@ def excluded_clients(statistics: dict, window_seconds=None) -> dict:
 
     Args:
         statistics: ``{client: Analysis.statistics()}``.
-        window_seconds: Length of the longest tunnel window, ``None`` if unknown.
+        window_seconds: Length of the longest DNSExfiltrator window, ``None`` if unknown.
     """
     reasons = defaultdict(list)
     for client, s in statistics.items():
         active = s["active_windows"] * BUCKET_NS / 1e9
         if window_seconds and active < window_seconds:
-            reasons[client].append(f"active for {active:.0f} s, shorter than the tunnel window ({window_seconds:.0f} s)")
+            reasons[client].append(f"active for {active:.0f} s, shorter than the window ({window_seconds:.0f} s)")
         if s["share_PTR"] > MAX_PTR_SHARE:
             reasons[client].append(f"{s['share_PTR']:.0%} PTR queries")
         if s["share_MX"] > MAX_MX_SHARE:
@@ -412,7 +413,7 @@ def select_host(statistics: dict, excluded: dict, seed: int = 42, selection: str
     if not eligible:
         raise RemapError("no benign client can cover the tunnel, all are excluded: " + "; ".join(
             f"{ip_text(c)} ({', '.join(r)})" for c, r in sorted(excluded.items())[:5])
-            + " - choose one with --fixed-host")
+            + " - choose one with --fixed-host, or give the real window with --window")
     warnings = []
     candidates = list(eligible)
     if selection == "iqr":
@@ -456,8 +457,11 @@ class AddressAllocator:
         return str(self._assigned[key])
 
 
-def address_map(analysis: Analysis, host: bytes, allocator: AddressAllocator, name: str) -> dict:
-    """``{recorded address: address in the model}``: servers -> resolver, ``host`` -> tunnel client, others -> their own."""
+def address_map(analysis: Analysis, host, allocator: AddressAllocator, name: str) -> dict:
+    """``{recorded address: address in the model}``: servers -> resolver, ``host`` -> tunnel client, others -> their own.
+
+    ``host`` is ``None`` for a tunnel pcap: none of its clients is the live tunnel client.
+    """
     mapping = {server: RESOLVER_IP for server in analysis.servers}
     for other in sorted(analysis.hosts):
         address = TUNNEL_CLIENT_IP if other == host else allocator.assign(name, other)
@@ -618,26 +622,20 @@ class Replay:
         return Path(self.pcap).with_name(f"{Path(self.pcap).stem}{SUFFIX}.pcap")
 
 
-def tunnel_client(analysis: Analysis, domains_of: dict, domains) -> tuple:
-    """The client that asked for the tunnel domains most often, and warnings.
+def check_tunnel_domains(analysis: Analysis, domains_of: dict, domains) -> list:
+    """Warnings if the tunnel domains given for a tunnel pcap cannot be checked.
 
     Raises:
-        RemapError: No client asked for them, although the pcap has readable queries.
+        RemapError: A given domain is never asked for, although the pcap has readable queries.
     """
-    wanted = set(domains)
-    counts = {c: sum(n for d, n in found.items() if d in wanted) for c, found in domains_of.items()}
-    counts = {c: n for c, n in counts.items() if n}
-    if not counts and domains_of:
-        present = sum(domains_of.values(), Counter()).most_common(3)
-        raise RemapError(f"{analysis.path.name}: no query for {', '.join(sorted(wanted))}; its most frequent domains are "
-                         f"{', '.join(d for d, _ in present)}")
-    if not counts:      # DNS over TCP only, which is not parsed
-        client = max(analysis.clients, key=lambda c: (analysis.clients[c].queries, c))
-        return client, [f"{analysis.path.name}: no readable query, so none for {', '.join(sorted(wanted))}; "
-                        f"its busiest client {ip_text(client)} counts as the tunnel client"]
-    client = max(counts, key=lambda c: (counts[c], c))
-    return client, ([f"{analysis.path.name}: {len(counts)} clients ask for the tunnel domains; only the busiest, "
-                     f"{ip_text(client)}, gets the tunnel client's address"] if len(counts) > 1 else [])
+    missing = set(domains) - {d for found in domains_of.values() for d in found}
+    if not missing:
+        return []
+    if not domains_of:      # DNS over TCP only, which is not parsed
+        return [f"{analysis.path.name}: no readable query, so the tunnel domains could not be checked"]
+    present = sum(domains_of.values(), Counter()).most_common(3)
+    raise RemapError(f"{analysis.path.name}: no query for {', '.join(sorted(missing))}; its most frequent domains are "
+                     f"{', '.join(d for d, _ in present)}")
 
 
 def unfit_hosts(analysis: Analysis) -> set:
@@ -678,7 +676,7 @@ def remap_run(benign, tunnels: list, seed: int = 42, selection: str = "iqr", fix
         benign: ``Replay`` of the benign pcap or ``None``.
         tunnels: ``Replay`` per tunnel pcap.
         seed, selection, fixed_host: See ``select_host()`` and ``AddressAllocator``.
-        window_seconds: Length of the longest tunnel window, default the longest tunnel pcap.
+        window_seconds: Length of the longest DNSExfiltrator window, ``None``: ``ASSUMED_WINDOW_SECONDS``.
         keeplist: Networks the collector keeps (``read_keeplist()``), default the client network.
         write: ``False``: only check the pcaps and choose the host.
         exclude_hosts: Recorded addresses whose packets are left out of every pcap.
@@ -713,7 +711,7 @@ def _remap_run(benign, tunnels, seed, selection, fixed_host, window_seconds, kee
         if Path(name).stem.endswith(SUFFIX):
             raise RemapError(f"{name} is already rewritten; give the recorded pcap")
 
-    allocator, jobs, problems, unfit, longest = AddressAllocator(seed), [], [], set(), 0
+    allocator, jobs, problems, unfit = AddressAllocator(seed), [], [], set()
     for (kind, replay), name in zip(replays, names):
         domains_of = {} if kind == "tunnel" else None
         analysis = analyse(replay.pcap, replay.pps, domains_of, exclude)
@@ -731,9 +729,11 @@ def _remap_run(benign, tunnels, seed, selection, fixed_host, window_seconds, kee
                 merge_clients(analysis, benign_hosts)
                 entry["hosts"] = len(analysis.hosts)
             manifest["warnings"] += pcap_warnings(analysis)
-        if kind == "tunnel":
-            longest = max(longest, analysis.seconds)
-    manifest["tunnel_window_seconds"] = window_seconds = window_seconds or longest or None
+    if benign is not None and not window_seconds:
+        window_seconds = ASSUMED_WINDOW_SECONDS
+        manifest["warnings"].append(f"no --window given: the benign host was chosen for a DNSExfiltrator window of "
+                                    f"{ASSUMED_WINDOW_SECONDS // 60} minutes")
+    manifest["tunnel_window_seconds"] = window_seconds
     manifest["warnings"] += check_excluded_hosts([job[3] for job in jobs])
     if problems:
         hint = f" To use the rest, add --exclude-host {' '.join(map(ip_text, sorted(unfit)))}" if unfit else ""
@@ -756,15 +756,16 @@ def _remap_run(benign, tunnels, seed, selection, fixed_host, window_seconds, kee
                 start = statistics[host]["first_minute"]
                 if start * 60 > (window_seconds or ASSUMED_WINDOW_SECONDS):
                     warnings.append(f"the benign host {ip_text(host)} sends its first query {start} minutes into the "
-                                    "replay: a tunnel window that ends before has no benign traffic on the tunnel's host")
+                                    "replay: a DNSExfiltrator window that ends before has no benign traffic on its host")
             else:
-                host, warnings = tunnel_client(analysis, domains_of, replay.domains)
+                host, warnings = None, check_tunnel_domains(analysis, domains_of, replay.domains)
                 entry["tunneling_domains"] = sorted(replay.domains)
             manifest["warnings"] += warnings
             mapping = address_map(analysis, host, allocator, name)
             check_map(mapping, analysis, keeplist)
-            entry.update(host=ip_text(host), map=mapping,
-                         client_statistics=client_table(analysis, statistics, excluded, mapping))
+            if host is not None:
+                entry["host"] = ip_text(host)
+            entry.update(map=mapping, client_statistics=client_table(analysis, statistics, excluded, mapping))
             if not write:
                 continue
 
@@ -807,18 +808,20 @@ def main(argv=None) -> int:
                                                  "(documentation/network-model.md).")
     parser.add_argument("--benign", type=Path, metavar="PCAP", help="benign pcap")
     parser.add_argument("--tunnel", nargs="+", action="append", default=[], metavar=("PCAP", "DOMAIN"),
-                        help="tunnel pcap and its tunnel domain(s); can be given several times")
+                        help="tunnel pcap, optionally with its tunnel domain(s), which it must contain; "
+                             "can be given several times")
     parser.add_argument("--check", action="store_true", help="only check the pcaps and choose the host, write nothing")
     parser.add_argument("--seed", type=int, default=42, help="client addresses and host selection (default 42)")
     parser.add_argument("--host-selection", choices=("iqr", "random"), default="iqr",
-                        help="benign host that shares the tunnel client's address: an ordinary one or any suitable one")
+                        help="benign host that shares the DNSExfiltrator client's address: an ordinary one or any suitable one")
     parser.add_argument("--fixed-host", default="", metavar="IP", help="choose this client (address as recorded) instead")
     parser.add_argument("--exclude-host", nargs="+", action="extend", default=[], metavar="IP",
                         help="leave out all packets of these hosts (addresses as recorded), in every pcap")
     parser.add_argument("--benign-hosts", type=int, metavar="N",
                         help="merge the clients of the benign pcap into N hosts, e.g. 1 if all addresses are one device "
                              "(default: every address is a host)")
-    parser.add_argument("--window", help="length of the longest tunnel window, e.g. 10m (default: longest tunnel pcap)")
+    parser.add_argument("--window", help="length of the longest DNSExfiltrator window, e.g. 10m: shorter active "
+                                           "clients are not chosen (default: 10m, with a warning)")
     parser.add_argument("--benign-pps", type=float, help="traffic.benign.pps, if the benign pcap is replayed at a fixed rate")
     parser.add_argument("--json", action="store_true", help="print the whole manifest")
     args = parser.parse_args(argv)
@@ -828,8 +831,6 @@ def main(argv=None) -> int:
         parser.error("--benign-hosts needs --benign and a number of at least 1")
     tunnels = []
     for pcap, *domains in args.tunnel:
-        if not domains:
-            parser.error(f"--tunnel {pcap}: name its tunnel domain(s)")
         tunnels.append(Replay(Path(pcap), None, tuple(normalize_name(d) for d in domains)))
     for path in [r.pcap for r in tunnels] + ([args.benign] if args.benign else []):
         if not path.is_file():

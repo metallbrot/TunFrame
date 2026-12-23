@@ -40,8 +40,8 @@ A list with the manifest of every replayed pcap that [`scripts/pcap_remap.py`](n
 | `file` | The replayed pcap |
 | `seed`, `host_selection`, `fixed_host`, `exclude_hosts`, `benign_hosts` | The settings used |
 | `client_network`, `resolver`, `tunnel_client` | The model's addresses |
-| `benign_host` | Recorded address of the benign client that shares the tunnel client's address |
-| `tunnel_window_seconds` | Longest tunnel window; clients active for less time were not eligible |
+| `benign_host` | Recorded address of the benign client that shares the address of the live DNSExfiltrator client |
+| `tunnel_window_seconds` | `--window`: longest DNSExfiltrator window, clients active for less time were not eligible; 600 if not given, `null` without a benign pcap |
 | `warnings` | What to keep in mind |
 | `pcaps` | One entry, the recorded pcap: `status`, number of clients and servers (and of `hosts`, if clients were merged), `map` (recorded address → address in the model), `client_statistics` with the minutes each client is active and why it was excluded as benign host, `skipped_packets`, and `validation` (packets, queries, answered queries, queries unanswered in the recording) |
 

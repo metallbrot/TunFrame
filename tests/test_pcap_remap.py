@@ -100,7 +100,7 @@ def test_exclusion_reasons():
     a, b, c = (bytes([10, 0, 0, n]) for n in (1, 2, 3))
     table[a]["share_PTR"], table[b]["share_MX"], table[c]["active_windows"] = 0.6, 0.2, 5
     excluded = pr.excluded_clients(table, window_seconds=600)
-    assert "PTR" in excluded[a][0] and "MX" in excluded[b][0] and "shorter than the tunnel window" in excluded[c][0]
+    assert "PTR" in excluded[a][0] and "MX" in excluded[b][0] and "shorter than the window" in excluded[c][0]
     assert c not in pr.excluded_clients(table, window_seconds=None)
 
 
@@ -193,14 +193,14 @@ def test_run_is_rewritten_into_the_model(tmp_path):
     manifest = pr.remap_run(benign, [tunnel], window_seconds=60)
 
     entries = {e["kind"]: e for e in manifest["pcaps"]}
-    assert entries["tunnel"]["map"][CLIENTS[3]] == TUNNEL_CLIENT_IP
+    assert entries["tunnel"]["map"][CLIENTS[3]] != TUNNEL_CLIENT_IP and "host" not in entries["tunnel"]
     assert entries["benign"]["map"][manifest["benign_host"]] == TUNNEL_CLIENT_IP
     assert manifest["seed"] == 42
     assert entries["benign"]["skipped_packets"] == {"ipv6": 1}
     assert entries["benign"]["validation"]["unanswered_in_recording"] == 1
     assert set(entries["benign"]["client_statistics"]) == set(CLIENTS)
     others = [a for e in entries.values() for a in e["map"].values() if a not in (RESOLVER_IP, TUNNEL_CLIENT_IP)]
-    assert len(others) == len(set(others)) == 10   # 9 benign clients and the tunnel pcap's second host
+    assert len(others) == len(set(others)) == 11   # 9 benign clients and the tunnel pcap's two clients
 
     for kind, entry in entries.items():
         packets = packets_of(tmp_path / f"{kind}__remapped.pcap")
@@ -289,6 +289,31 @@ def test_warns_about_several_subnets_resolvers_and_ipv6(tmp_path):
     assert "from 2 subnets" in subnets and "2 client addresses, 1 MAC addresses: probably fewer devices" in subnets
     assert "2 servers become one resolver" in resolvers and "10.0.0.53, has 75%" in resolvers
     assert "1 DNS packets over IPv6 (10.0%)" in ipv6
+
+
+def test_tunnel_pcap_needs_no_domains_and_keeps_the_tunnel_client_free(tmp_path):
+    path = write_pcap(tmp_path / "t.pcap", lookup(0, CLIENTS[0], "10.0.0.53", "x.tunnel.com", 1)
+                      + lookup(1, CLIENTS[1], "10.0.0.53", "y.org", 2))
+    manifest = pr.remap_run(None, [pr.Replay(path)], write=False)
+    [entry] = manifest["pcaps"]
+    assert manifest["warnings"] == [] and manifest["tunnel_window_seconds"] is None
+    assert len({entry["map"][c] for c in CLIENTS[:2]} - {TUNNEL_CLIENT_IP, RESOLVER_IP}) == 2
+
+
+def test_every_tunnel_domain_must_occur(tmp_path):
+    path = write_pcap(tmp_path / "t.pcap", lookup(0, CLIENTS[0], "10.0.0.53", "x.tunnel.com", 1))
+    with pytest.raises(pr.RemapError, match="no query for tunel.org;"):
+        pr.remap_run(None, [pr.Replay(path, None, ("tunnel.com", "tunel.org"))], write=False)
+
+
+def test_without_a_window_the_benign_host_is_chosen_for_ten_minutes(tmp_path):
+    early = stub_traffic(CLIENTS[:2], minutes=2)
+    replay = pr.Replay(write_pcap(tmp_path / "b.pcap", early + stub_traffic(CLIENTS[2:4], minutes=12)))
+    manifest = pr.remap_run(replay, [], write=False)
+    assert manifest["tunnel_window_seconds"] == pr.ASSUMED_WINDOW_SECONDS
+    assert manifest["benign_host"] in CLIENTS[2:4] and any("no --window given" in w for w in manifest["warnings"])
+    [entry] = manifest["pcaps"]
+    assert all(entry["client_statistics"][c]["excluded"] for c in CLIENTS[:2])
 
 
 def test_tunnel_pcap_without_its_domain_is_an_error(tmp_path):

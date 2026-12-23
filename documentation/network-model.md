@@ -19,7 +19,7 @@ Why this vantage point:
 - It is complete: the monitor also sees the queries the resolver answers from its cache. An upstream monitor misses them.
 - The price is that the monitor sees queries that never leave the network and so cannot leak anything. Paxson et al. remove them with a *cached query filter* (§6.1). TunFrame marks them ([shadow cache](#shadow-cache)) and lets you choose who drops them ([cache filter](#cache-filter)).
 
-Recorded pcaps come from other networks with other addresses. [Remapping](#remapping) fits them into the model, so benign hosts and the tunnel client share one subnet and one resolver. The settings of a run are in [`network_model`](configuration.md#network-model); the results of both steps are stored in the [run directory](output.md).
+Recorded pcaps come from other networks with other addresses. [Remapping](#remapping) fits them into the model, so benign hosts, replayed tunnels and the live tunnel client share one subnet and one resolver. The settings of a run are in [`network_model`](configuration.md#network-model); the results of both steps are stored in the [run directory](output.md).
 
 ## Remapping
 
@@ -36,26 +36,25 @@ python3 scripts/pcap_remap.py --benign pcaps/benign.pcap \
 | Option | Description | Default |
 | --- | --- | --- |
 | `--benign PCAP` | The benign pcap | none |
-| `--tunnel PCAP DOMAIN [DOMAIN ...]` | A tunnel pcap and its tunnel domains; can be repeated | none |
+| `--tunnel PCAP [DOMAIN ...]` | A tunnel pcap; can be repeated. Every tunnel domain given here must occur in it (a check against typos), they do not change the map | none |
 | `--check` | Only check the pcaps and choose the benign host | off |
 | `--seed N` | Client addresses and choice of the benign host | `42` |
 | `--host-selection iqr\|random`, `--fixed-host IP` | See [The benign host](#the-benign-host) | `iqr` |
 | `--exclude-host IP [IP ...]` | Leave out all packets of these hosts (addresses as recorded), see [Which pcaps fit](#which-pcaps-fit) | none |
 | `--benign-hosts N` | Merge the benign clients into N hosts, see [Several addresses, one device](#several-addresses-one-device) | every address is a host |
-| `--window 10m` | Length of the longest tunnel window | length of the longest tunnel pcap |
+| `--window 10m` | Length of the longest DNSExfiltrator window, see [The benign host](#the-benign-host) | `10m`, with a warning |
 | `--benign-pps N` | `traffic.benign.pps`, if it is set: the statistics then refer to the time of the replay | recorded timing |
 | `--json` | Print the whole manifest | off |
 
-Pass all pcaps of one experiment in one call. Only then is it certain that two hosts do not get the same address, and the length of the tunnel pcaps is known when the benign host is chosen. A tunnel pcap with a single client can be rewritten on its own, because that client always becomes `172.16.40.40`; give `--window` for the benign pcap then.
+Pass all pcaps of one experiment in one call. Only then is it certain that two hosts do not get the same address.
 
 | Recorded | In the model |
 | --- | --- |
 | every server (an address that is asked or answers from port 53) | the resolver, `172.16.0.2` |
 | one benign client, the *benign host* | `172.16.40.40`, the address of the live DNSExfiltrator client |
-| the client in a tunnel pcap that asks for its tunnel domains most often (an error if none does) | `172.16.40.40` |
-| every other client | its own address in `172.16.0.0/16`, derived from `--seed` |
+| every other client, also every client of a tunnel pcap | its own address in `172.16.0.0/16`, derived from `--seed` |
 
-The tunnel therefore runs on a host that also produces ordinary traffic, as on an infected workstation. Ports, names, payloads, TTLs and timestamps stay as recorded.
+The live DNSExfiltrator tunnel therefore runs on a host that also produces ordinary traffic, as on an infected workstation. A replayed tunnel runs on a host of its own, with only the traffic of its recording. Ports, names, payloads, TTLs and timestamps stay as recorded.
 
 The address of a client depends on the seed, the pcap's name and its recorded address. The same recorded address in two pcaps is two hosts, because private addresses repeat between networks. `172.16.0.1` (gateway), `172.16.0.2` and `172.16.40.40` are never assigned to anyone else. Ground truth is always the registered domain, never an address.
 
@@ -78,15 +77,15 @@ An accepted pcap can still differ from the model. The script warns about
 
 ### Several addresses, one device
 
-A device that was recorded in several networks has several addresses, and often several MAC addresses too, because systems randomise them per network. By default each address becomes a host. `--benign-hosts N` merges the clients of the benign pcap into N hosts if you know how many devices there were. With `--benign-hosts 1` all benign traffic comes from `172.16.40.40`, the host that also runs the tunnel.
+A device that was recorded in several networks has several addresses, and often several MAC addresses too, because systems randomise them per network. By default each address becomes a host. `--benign-hosts N` merges the clients of the benign pcap into N hosts if you know how many devices there were. With `--benign-hosts 1` all benign traffic comes from `172.16.40.40`, the host that also runs the live tunnel.
 
 Addresses that share a MAC address always stay together. With N > 1 these groups are spread over the hosts so that each gets a similar number of queries. The pcap does not say which groups belong to one device, so this is a guess. N cannot be larger than the number of groups. The benign host is then chosen among the merged hosts; `--fixed-host` takes any address of a host.
 
 ### The benign host
 
-With `--host-selection iqr` (default) the benign host is an ordinary one. These clients are excluded first:
+With `--host-selection iqr` (default) the benign host is an ordinary one. These clients cannot become the benign host; they are still replayed, with their own address:
 
-- clients active for less time than the longest tunnel window (counted in minutes with at least one query), because the tunnel would outlast their traffic. The default is the longest tunnel pcap; give `--window` for longer windows,
+- clients active for less time than the longest DNSExfiltrator window (`--window`, counted in minutes with at least one query), because the tunnel would outlast their traffic. Without `--window` the script assumes 10 minutes and warns,
 - clients with more than 50 % PTR queries (log analysers, scanners) or more than 10 % MX queries (mail servers).
 
 Among the rest, the seed picks one client that lies within the interquartile range of every statistic: query rate, number of registered domains, share of minutes with traffic, and the share of each query type (A, AAAA, PTR, MX, TXT, HTTPS, other). If no client meets all of them, it picks among those that meet the most and warns.
@@ -95,7 +94,7 @@ A high query rate alone does not exclude a client; the interquartile range alrea
 
 `random` picks by seed among all clients that are not excluded. `--fixed-host` takes a given client, also an excluded one (with a warning). A pcap with a single client uses that client, with a warning. If every client is excluded, the script stops; use `--fixed-host` then.
 
-The statistics cover the whole pcap, but a run replays only its beginning. In a long recording the chosen host may appear long after the last window has ended. The script prints when it is active and warns if its first query comes after the length of a window (10 minutes if no window is known); choose another one with `--fixed-host` or cut the pcap.
+The statistics cover the whole pcap, but a run replays only its beginning. In a long recording the chosen host may appear long after the last window has ended. The script prints when it is active and warns if its first query comes after the length of a window; choose another one with `--fixed-host` or cut the pcap.
 
 ### Checks and manifest
 
