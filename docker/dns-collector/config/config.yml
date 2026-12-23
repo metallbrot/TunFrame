@@ -27,7 +27,11 @@ pipelines:
   - name: sniffer
     afpacket-sniffer:
       port: 53
-      device: ""              # alle Interfaces
+      # The resolver's client-network interface only. afpacket-sniffer (v3.3.9) has no option to
+      # exclude an interface (port, device, enable-rawip, enable-gre, enable-defrag-ip), and "" would
+      # also sniff replay0: a replayed packet with a client-network address would be logged twice.
+      # docker/pcap-replayer/entrypoint.sh replaces the placeholder (config.generated.yml).
+      device: "{CLIENT_INTERFACE}"
       enable-defrag-ip: true
     transforms:
       filtering:

@@ -18,6 +18,7 @@ docker/dnsexfiltrator-client/data/domains.txt
 # Run outputs and logs
 results/*
 docker/dns-collector/logs/*
+docker/dns-collector/config/config.generated.yml
 docker/dnsexfiltrator-client/data/logs/
 docker/dnsexfiltrator-server/volume/logs/
 docker/dnsexfiltrator-server/volume/outputfile*

@@ -2,6 +2,7 @@
 import pytest
 
 import main
+from config.network_model import NetworkModel, parse_network_model
 from detection import evaluate as ev
 
 
@@ -128,7 +129,7 @@ def test_obsolete_keys_ignored_with_a_warning():
 
 
 def test_results_dir_comes_from_output_logdir():
-    assert main.resolve_results_dir({'output': {'logdir': './results/'}}) == (main.CONFIG_PATH.parent / 'results').resolve()
+    assert main.resolve_results_dir({'output': {'logdir': './results/'}}) == (main.PROJECT_ROOT / 'results').resolve()
 
 
 def test_global_allowlist_parsing(tmp_path):
@@ -313,3 +314,56 @@ def test_missing_pcaps_named_per_replay_window():
         'replay': True, 'pcaps': [{'pcap': 'a.pcap', 'tunneling_domains': ['a.com']},
                                   {'pcap': 'b.pcap', 'tunneling_domains': ['b.com']}]}}}
     assert [label for label, _ in main.missing_pcaps(cfg)] == ['tunnel (tunnel_replay_a)', 'tunnel (tunnel_replay_b)']
+
+
+# --- network model -----------------------------------------------------------------------------
+
+def test_network_model_defaults():
+    assert parse_network_model({}) == NetworkModel(
+        shadow_cache=True, validate_live=True,
+        flush_all_caches=True, cache_filter='per_detector')
+
+
+def test_example_config_lists_every_network_model_key_with_its_default():
+    cfg = main.load_config(main.PROJECT_ROOT / 'example_config.yaml')
+    assert parse_network_model(cfg) == parse_network_model({})
+    block = cfg['network_model']
+    assert set(block) == {'shadow_cache', 'flush_all_caches'}
+    assert set(block['shadow_cache']) == {'enabled', 'validate_live'}
+    assert 'cache_filter' in cfg['detectors']
+
+
+def test_no_cache_filter_without_a_shadow_cache():
+    model = parse_network_model({'network_model': {'shadow_cache': {'enabled': False}},
+                                 'detectors': {'cache_filter': 'all'}})
+    assert model.effective_cache_filter == 'none'
+
+
+@pytest.mark.parametrize('cfg', [
+    {'network_model': []},
+    {'network_model': {'remap': {}}},   # scripts/pcap_remap.py has its own options
+    {'network_model': {'shadow_cache': {'validate_live': 1}}},
+    {'network_model': {'flush_all_caches': 'no'}},
+    {'detectors': {'cache_filter': 'paxson'}},
+])
+def test_invalid_network_model_rejected(cfg):
+    with pytest.raises(ValueError):
+        parse_network_model(cfg)
+
+
+# --- command line ---
+
+def test_config_file_from_the_command_line(tmp_path, capsys):
+    assert main.CONFIG_PATH == main.PROJECT_ROOT / 'config.yaml'
+    other = tmp_path / 'other.yaml'
+    other.write_text('global: {name: other}')
+    assert main.parse_arguments([str(other)]) == other
+    with pytest.raises(SystemExit) as stop:
+        main.parse_arguments([str(tmp_path / 'missing.yaml')])
+    assert stop.value.code == 2 and 'config file not found' in capsys.readouterr().err
+
+
+def test_config_file_defaults_to_config_yaml(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, 'CONFIG_PATH', tmp_path / 'config.yaml')
+    (tmp_path / 'config.yaml').touch()
+    assert main.parse_arguments([]) == tmp_path / 'config.yaml'

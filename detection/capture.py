@@ -55,6 +55,71 @@ def _records(path: Path, header: PcapHeader, order: int):
             yield sec * 1_000_000_000 + frac * scale, order, orig, data
 
 
+PCAPNG_MAGIC = b"\x0a\x0d\x0d\x0a"
+_SHB, _IDB, _SPB, _EPB = 0x0A0D0D0A, 1, 3, 6
+_BYTE_ORDER_MAGIC = 0x1A2B3C4D
+
+
+def _pcapng_packets(path: Path):
+    """``read_packets()`` for a pcapng file (enhanced packet blocks; a simple packet block has no timestamp)."""
+    with open(path, "rb") as f:
+        endian, interfaces = "<", []
+        while True:
+            head = f.read(8)
+            if len(head) < 8:
+                return
+            if head[:4] == PCAPNG_MAGIC:   # a new section: its own byte order and interface list
+                magic = f.read(4)
+                for endian in ("<", ">"):
+                    if struct.unpack(endian + "I", magic)[0] == _BYTE_ORDER_MAGIC:
+                        break
+                else:
+                    raise ValueError(f"{path}: pcapng section without a byte-order magic")
+                f.read(struct.unpack(endian + "I", head[4:])[0] - 12)
+                interfaces = []
+                continue
+            kind, length = struct.unpack(endian + "II", head)
+            if length < 12 or length % 4:
+                raise ValueError(f"{path}: pcapng block with length {length}")
+            body = f.read(length - 8)
+            if len(body) < length - 8:
+                return   # cut off
+            if kind == _EPB:
+                iface, high, low, incl, orig = struct.unpack_from(endian + "IIIII", body)
+                linktype, units = interfaces[iface]
+                yield ((high << 32) | low) * 1_000_000_000 // units, orig, body[20:20 + incl], linktype
+            elif kind == _IDB:
+                units, offset = 1_000_000, 8
+                while offset + 4 <= len(body) - 4:
+                    code, size = struct.unpack_from(endian + "HH", body, offset)
+                    if code == 0:
+                        break
+                    if code == 9 and size == 1:   # if_tsresol
+                        value = body[offset + 4]
+                        units = 2 ** (value & 0x7F) if value & 0x80 else 10 ** value
+                    offset += 4 + (size + 3) // 4 * 4
+                interfaces.append((struct.unpack_from(endian + "H", body)[0], units))
+            elif kind == _SPB:
+                raise ValueError(f"{path}: pcapng simple packet blocks carry no timestamps and are not supported")
+
+
+def read_packets(path):
+    """Yield ``(timestamp_ns, orig_len, data, linktype)`` per packet of a classic pcap or pcapng file, in file order.
+
+    Raises:
+        ValueError: The file is neither, or it breaks its format.
+    """
+    path = Path(path)
+    with open(path, "rb") as f:
+        raw = f.read(GLOBAL_HEADER)
+    if raw[:4] == PCAPNG_MAGIC:
+        yield from _pcapng_packets(path)
+        return
+    header = read_header(raw)
+    for ts, _, orig, data in _records(path, header, 0):
+        yield ts, orig, data, header.linktype
+
+
 def merge_pcaps(inputs, output) -> int:
     """Merge classic pcap files by timestamp into ``output`` (nanosecond timestamps).
 

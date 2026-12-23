@@ -11,7 +11,7 @@ import importlib
 import inspect
 import threading
 import logging
-from detection.detector_base.readfile import log_end_offset
+from detection.detector_base.readfile import log_end_offset, readjson
 from detection.detector_base.feature_extraction import (
     get_registered_domain, load_domain_list, is_response, get_fqdn,
     query_name_problem, has_empty_label, restore_raw_names, printable,
@@ -22,6 +22,7 @@ from detection.detector_requirements import missing_requirements
 from detection.exfil_payload import NET_DOWN_BYTES
 from detection.predetector import Rules, SuspiciousCounts, annotate_suspicious
 from detection.protocol_filter import ProtocolFilter, LIVE
+from detection.shadow_cache import is_cached
 import json
 
 # Get the logger configured in main.py
@@ -233,6 +234,74 @@ def attach_allowlist_variants(results: list, shadow_results: list, plan: list) -
         result["allowlist_variants"] = variants
 
 
+def cache_filter_flags(detectors: list, mode: str) -> list:
+    """Per detector: does it drop queries answered from the cache (``detectors.cache_filter``)?
+
+    ``per_detector``: what the detector class says (``Detector.drops_cached_queries``);
+    ``all`` / ``none``: every detector / none.
+    """
+    return [mode == "all" or (mode == "per_detector" and type(d).drops_cached_queries) for d in detectors]
+
+
+# Values of a detector's result that the cache ablation compares.
+ABLATION_FIELDS = ("precision", "recall", "f1", "fpr", "tp", "fp", "tn", "fn", "net_up_bytes", "net_down_bytes",
+                   "detect_calls")
+
+
+def run_cache_ablation(detectors: list, results: list, counts: dict, log_path, start_offset: int, end_offset: int,
+                       tunneling_domains: set, global_allowlist: set, drop_cached: list, shadow, paxson,
+                       payload=None, **kwargs) -> bool:
+    """Evaluate a finished window a second time with the cache filter of every detector inverted.
+
+    Reads the same part of the collector log again (nothing is replayed), with
+    newly initialised detectors and the same allowlists. Every result gets
+    ``cache_ablation``: ``{"with_filter": {...}, "without_filter": {...}}``
+    with ``ABLATION_FIELDS``, and ``counts`` the window's Paxson bound for
+    both. Both passes end at the same line. The window's own results are not
+    changed. Without cached queries the filter has nothing to drop and the
+    first pass counts for both.
+
+    Args:
+        detectors: The window's detectors; they are reset.
+        results: Their results, extended in place.
+        drop_cached: ``cache_filter_flags()`` of the window.
+        shadow: The shadow cache as it was when the window started.
+        paxson: New ``PaxsonWindow`` with the inverted filter.
+        payload: New payload decoder, as in the window.
+        kwargs: Further arguments of ``run_wartime()``, as in the window.
+
+    Returns:
+        bool: ``False`` if Ctrl+C ended the second pass; nothing is added then.
+    """
+    other, other_counts = results, counts
+    if counts.get("cached_queries"):
+        level, live = logger.level, dict(LIVE)
+        logger.setLevel(logging.ERROR)   # its alarms and progress would read like a second window
+        try:
+            reset_wartime_stop()
+            for detector in detectors:
+                detector.reset()
+            other, *_, other_counts = run_wartime(
+                detectors, readjson(str(log_path), start_offset=start_offset, end_offset=end_offset),
+                tunneling_domains, global_allowlist, payload=payload, paxson=paxson, stop_when_all_detected=False,
+                shadow=shadow, drop_cached=[not drop for drop in drop_cached], **kwargs)
+        finally:
+            logger.setLevel(level)
+            LIVE.clear()
+            LIVE.update(live)
+        if other_counts["interrupted"]:
+            return False
+    for result, second, dropped in zip(results, other, drop_cached):
+        mine, theirs = ({key: r.get(key) for key in ABLATION_FIELDS} for r in (result, second))
+        result["cache_ablation"] = {"with_filter": mine if dropped else theirs,
+                                    "without_filter": theirs if dropped else mine}
+    if paxson is not None:
+        bounds = [c.get("paxson_bound_bytes") for c in (counts, other_counts)]
+        with_filter, without = reversed(bounds) if paxson.cached_query_filter else bounds
+        counts["paxson_bound_ablation"] = {"with_filter": with_filter, "without_filter": without}
+    return True
+
+
 def _drain_target(log_generator, what: str) -> int:
     """Where a phase that has ended must have read the log to: its size right now.
 
@@ -250,7 +319,8 @@ def _caught_up(log_generator, target: int) -> bool:
 
 
 def run_peacetime(detectors: list, log_generator, tunneling_domains: set,
-                  subdomain_case: str = DEFAULT_SUBDOMAIN_CASE, rules: Rules = None) -> tuple:
+                  subdomain_case: str = DEFAULT_SUBDOMAIN_CASE, rules: Rules = None,
+                  shadow=None, drop_cached: list = None) -> tuple:
     """Run peacetime phase to build allowlists.
 
     Ends like a wartime window: when the phase timer sets
@@ -261,19 +331,20 @@ def run_peacetime(detectors: list, log_generator, tunneling_domains: set,
     and ``rules``: see ``run_wartime()``. The protocol filter and domain block
     work as in wartime; with ``rules.predetector.mode: predetector`` lines
     with a feature from ``alarm_on`` are dropped (no alarm, so they never end
-    up in an allowlist).
+    up in an allowlist). ``shadow`` and ``drop_cached``: see ``run_wartime()``.
 
     Returns:
         tuple: (peace_logcount, alldomains)
     """
     try:
-        return _run_peacetime(detectors, log_generator, tunneling_domains, subdomain_case, rules or Rules())
+        return _run_peacetime(detectors, log_generator, tunneling_domains, subdomain_case, rules or Rules(),
+                              shadow, drop_cached or [False] * len(detectors))
     finally:
         peacetime_done.set()
 
 
 def _run_peacetime(detectors: list, log_generator, tunneling_domains: set, subdomain_case: str,
-                   rules: Rules) -> tuple:
+                   rules: Rules, shadow, drop_cached: list) -> tuple:
     """Peacetime loop; see ``run_peacetime()``."""
     alldomains = set()
     peace_logcount = 0
@@ -301,6 +372,8 @@ def _run_peacetime(detectors: list, log_generator, tunneling_domains: set, subdo
                 break
             continue
         restore_raw_names(logline)
+        if shadow is not None:
+            shadow.annotate(logline)
         raw_qname = get_fqdn(logline)  # lossless, as on the wire, for the dropped-name record
         domain = get_registered_domain(logline)
         drop = protocol.check(logline, domain)
@@ -335,8 +408,9 @@ def _run_peacetime(detectors: list, log_generator, tunneling_domains: set, subdo
         if domain:
             alldomains.add(domain)
 
-        for detector in detectors:
-            detector.process_line(logline, False)
+        cached = is_cached(logline)
+        for detector, drops in zip(detectors, drop_cached):
+            detector.process_line(logline, False, withhold=cached and drops)
 
     dropped.log_summary("Peacetime")
     return peace_logcount, alldomains
@@ -345,7 +419,8 @@ def _run_peacetime(detectors: list, log_generator, tunneling_domains: set, subdo
 def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_allowlist: set,
                 expansion_factor: float = 1.0, transfer_event: threading.Event = None,
                 payload=None, subdomain_case: str = DEFAULT_SUBDOMAIN_CASE, paxson=None,
-                stop_when_all_detected: bool = True, rules: Rules = None) -> tuple:
+                stop_when_all_detected: bool = True, rules: Rules = None, shadow=None,
+                drop_cached: list = None) -> tuple:
     """Run one wartime window and evaluate all detectors on it.
 
     The domain universe used for TN and FPR contains only the registered
@@ -403,6 +478,13 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
             ``rules.predetector.mode: predetector`` a line with a feature from
             ``alarm_on`` flags its domain for every detector instead of
             reaching ``detect()``.
+        shadow: ``ShadowCache`` (``detection/shadow_cache.py``) or ``None``. It
+            marks every query the resolver would have answered from its cache
+            (``tunframe.cached``); no line is removed. ``counts`` then gets
+            ``cached_queries`` and ``tunnel_cached_queries``.
+        drop_cached: Per detector, whether marked lines are withheld from its
+            ``detect()`` (``cache_filter_flags()``); they count as passed.
+            Results then get ``cached_lines_withheld``.
 
     Returns:
         tuple: (results, logcount, tunnel_count, seen_tunnels, alldomains, counts).
@@ -438,6 +520,10 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
         # tunnel_net_up_bytes: file bytes of the unique data chunks in the window.
         counts.update({"tunnel_net_up_bytes": 0, "tunnel_data_queries": 0, "tunnel_init_queries": 0,
                        "tunnel_dilution_queries": 0, "tunnel_retried_queries": 0})
+    if shadow is not None:
+        counts.update({"cached_queries": 0, "tunnel_cached_queries": 0})
+    filtering = bool(drop_cached) and any(drop_cached)
+    drop_cached = drop_cached or [False] * len(detectors)
     dropped = DroppedNames(tunneling_domains)
     protocol = ProtocolFilter(rules.block_after, tunneling_domains)
     suspicious = SuspiciousCounts(set(tunneling_domains))
@@ -474,7 +560,8 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
             try:
                 logline = next(log_generator)
             except StopIteration:
-                logger.warning(f"\n⚠ Log ended after {logcount} lines")
+                if getattr(log_generator, "end_offset", None) is None:
+                    logger.warning(f"\n⚠ Log ended after {logcount} lines")
                 stop_reason = "log_ended"
                 break
 
@@ -486,6 +573,8 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
                     break
                 continue
             restore_raw_names(logline)
+            if shadow is not None:
+                shadow.annotate(logline)
             raw_qname = get_fqdn(logline)  # lossless, as on the wire, for the Paxson bound
             domain = get_registered_domain(logline)
             # Protocol filter: dropped before anything counts the line (no counter, leak or bound).
@@ -525,6 +614,10 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
             logcount += 1
             response = is_response(logline)
             counts["total_responses" if response else "total_queries"] += 1
+            cached = shadow is not None and is_cached(logline)
+            if cached and not response:
+                counts["cached_queries"] += 1
+                counts["tunnel_cached_queries"] += domain in tunneling_domains
         
             if domain in tunneling_domains:
                 tunneling_domains_seen[domain] = True
@@ -563,8 +656,8 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
                             window_chunks.add(key)
                             counts["tunnel_net_up_bytes"] += size
 
-                for detector in detectors:
-                    detector.process_line(logline, istunnel)
+                for detector, drops in zip(detectors, drop_cached):
+                    detector.process_line(logline, istunnel, withhold=cached and drops)
 
                 if paxson is not None and istunnel:
                     paxson.add_event(logline, raw_qname, domain, _leak_mask(detectors, domain))
@@ -663,6 +756,8 @@ def run_wartime(detectors: list, log_generator, tunneling_domains: set, global_a
         elif paxson_down:
             result["net_down_bytes"] = paxson_per_detector[i]["paxson_down_bytes"]
             result["net_down_method"] = "paxson_bound"
+        if filtering:
+            result["cached_lines_withheld"] = detector.cached_lines_withheld
         results.append(result)
     
     return results, logcount, tunnel_count, seen_tunnels, alldomains, counts

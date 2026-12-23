@@ -27,13 +27,18 @@ services:
     network_mode: service:resolver
     volumes:
       - ${PCAP_PATH}:/app
+      - ./dns-collector/config/:/collector/
+      - ./pcap-replayer/entrypoint.sh:/entrypoint.sh:ro
     cap_add:
       - NET_ADMIN
       - NET_RAW
-    entrypoint: ["sh", "-c", "ip link add replay0 type dummy &&
-      ip link set replay0 up &&
-      echo '✓ replay0 created and ready' && tail -f /dev/null"
-      ]
+    # Creates replay0 and writes the collector configuration with the client-network interface.
+    entrypoint: ["sh", "/entrypoint.sh", "tail", "-f", "/dev/null"]
+    healthcheck:
+      test: ["CMD", "test", "-e", "/tmp/tunframe-ready"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
     depends_on:
       - resolver
     profiles:
@@ -47,14 +52,17 @@ services:
     cap_add:
       - NET_ADMIN
       - NET_RAW
+    command: ["-config", "/etc/dnscollector/config.generated.yml"]
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ./dns-collector/config/:/etc/dnscollector/
       - ./dns-collector/logs:/var/log/dnscollector
     restart: unless-stopped
     depends_on:
-      - resolver
-      - tcpreplay
+      resolver:
+        condition: service_started
+      tcpreplay:
+        condition: service_healthy   # replay0 and config.generated.yml exist
     profiles:
       - essential
 

@@ -16,15 +16,20 @@ Every phase between setup and evaluation is optional. Each window after peacetim
 2. creates the run directory (see [Output](output.md)),
 3. loads the detectors and the global allowlist (a missing detector or allowlist aborts the run here, before any container is touched). Detectors whose [required packages](detectors.md#requirements) are not installed are skipped with a warning in the console and on the dashboard, and the console asks whether to continue without them. Anything but `y` (or no interactive console, or no detector left) aborts the run with status `failed`,
 4. checks that the replayed pcaps exist (`traffic.benign.pcap` with `benign.enabled`, every tunnel pcap with `tunnel.replay`); a missing one is reported as a warning in the console and on the dashboard, and the console asks whether to continue anyway. Anything but `y` (or no interactive console) aborts the run with status `failed`,
-5. stops all containers, copies the collector configuration into the run directory (`collector_config.yml`), clears the collector log and the DNSExfiltrator server and client logs,
-6. generates the BIND configurations (see [Architecture](architecture.md#the-simulated-dns-hierarchy)),
-7. starts the `essential` Docker profile and the live monitoring.
+5. copies the manifests of the replayed pcaps into the run directory (`network_model.json`). `main.py` replays the configured files as they are; a pcap that [`scripts/pcap_remap.py`](network-model.md#remapping) has not rewritten gets a warning,
+6. stops all containers, clears the collector log and the DNSExfiltrator server and client logs,
+7. generates the BIND configurations (see [Architecture](architecture.md#the-simulated-dns-hierarchy)),
+8. starts the `essential` Docker profile, copies the collector configuration in use into the run directory (`collector_config.yml`) and starts the live monitoring.
 
 ## 2. Peacetime (optional)
 
 If `timing.peacetime_duration` > 0, the benign replay starts from the first packet of its pcap and every log line is fed to the detectors as benign. At the end of peacetime every domain a detector has alarmed on becomes part of that detector's allowlist, together with the global allowlist (`allowlist.global_allowlist_path`). Only the allowlists are kept: every later window starts with newly initialised detectors. Like a window ended by its timer, peacetime first catches up with the log as it was when its time was up, so every line logged during peacetime goes into the allowlists; *Stop run* ends it at once.
 
 When peacetime ends, the benign replay is stopped and TunFrame counts how many packets it sent. It then cuts these packets off the front of the pcap with `editcap` (Wireshark, on the host), so every later window replays the part of the capture that follows the peacetime slice, each from its beginning. Without `editcap` later windows replay from packet 0 (a warning is logged).
+
+## Before every window
+
+The detectors are reset, and with `network_model.flush_all_caches` (default) all BIND caches and the [shadow cache](network-model.md#shadow-cache) are emptied, so every window starts from the same state.
 
 ## 3. Benign-only window (optional)
 
@@ -51,7 +56,7 @@ Before every replay window the detectors are reset (newly initialised, allowlist
 
 ### DNSExfiltrator configurations
 
-If `dnsexfiltrator.enabled` is set, one window runs per configuration (baseline, each sweep value, each profile), in that order. Before each configuration the detectors are reset (newly initialised, allowlists kept), the cached answers for its domains are flushed, and the DNSExfiltrator server and client are started for it (see [DNSExfiltrator](dnsexfiltrator.md#how-tunframe-runs-it)). The configuration's `domains` are the ground truth of its window.
+If `dnsexfiltrator.enabled` is set, one window runs per configuration (baseline, each sweep value, each profile), in that order. Before each configuration the detectors are reset (newly initialised, allowlists kept), the DNS caches are flushed (all of them, or with `network_model.flush_all_caches: false` the answers for its domains), and the DNSExfiltrator server and client are started for it (see [DNSExfiltrator](dnsexfiltrator.md#how-tunframe-runs-it)). The configuration's `domains` are the ground truth of its window.
 
 ### Without a tunnel source
 
@@ -79,6 +84,8 @@ Windows ended by `transfer_complete`, `replay_complete` or `client_exited` diffe
 ## 5. Evaluation
 
 After every window each detector reports domain-level metrics for it (see [Detectors and metrics](detectors.md#metrics)), the console prints a results table, and a results file is written to `configs/<window>.json` (with `output.capture_pcaps` also the window's traffic to `captures/<window>.pcap`). At the end of the run the console prints a summary (F1 per detector and configuration; FPR for the benign-only window), and `report.html` with its charts is written.
+
+With the shadow cache, a window with cached queries is evaluated a second time before it is saved: on the same log lines, with the [cache filter](network-model.md#cache-filter) inverted. Nothing is replayed again; the window's own results do not change.
 
 A configuration that could not run (server or client failed, no tunnel traffic, run stopped) still gets a results file with status `skipped` or `failed` and the reason. A run that fails or is interrupted after setup still gets a `run.json` with status `failed` or `interrupted`.
 

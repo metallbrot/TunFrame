@@ -3,8 +3,10 @@
 Implements the information measurement of Paxson et al., "Practical
 Comprehensive Bounds on Surreptitious Communication Over DNS" (USENIX Security
 2013, §2, §5.3, §6.5) as a leakage METRIC, not as a detector: there are no
-thresholds, no fast filter (§6.4), no cached-query filter (§6.1) and no
-inspected-domain list (§6.6).
+thresholds, no fast filter (§6.4) and no inspected-domain list (§6.6). The
+cached-query filter (§6.1) is optional (``PaxsonWindow.cached_query_filter``): a
+query answered from the resolver's cache never leaves the network, so it
+carries nothing to the attacker.
 
 Per group of queries (default key: client and registered domain, i.e. eTLD+1 or,
 for reverse DNS names, the zone of at most a /24 or /48) three streams are
@@ -191,8 +193,8 @@ def unpack(data: bytes, width: int) -> list:
 class Query:
     """One DNS query as the metric sees it.
 
-    ``cache_hit`` is reserved for a later cached-query filter (§6.1) and is
-    ignored by the metric.
+    ``cache_hit``: the mark of the shadow cache (``tunframe.cached``), ``None``
+    if the line has none; used by the cached-query filter (§6.1).
     """
     timestamp_ns: int
     client: str
@@ -264,6 +266,7 @@ def query_from_event(event: dict, qname: Optional[str] = None) -> Optional[Query
         labels=tuple(labels) if isinstance(labels, list) else None,
         qclass=json_safe_get(event, "tunframe.qclass_num"),
         hop=hop_record(msg, records=True),
+        cache_hit=json_safe_get(event, "tunframe.cached"),
     )
 
 
@@ -335,6 +338,7 @@ class Response:
     rcode: int
     records: bytes        # response_records()
     hop: bytes = b""      # hop_record(records=False)
+    cache_hit: Optional[bool] = None   # mark of the query it answers
 
 
 def response_from_event(event: dict) -> Optional[Response]:
@@ -350,7 +354,8 @@ def response_from_event(event: dict) -> Optional[Response]:
     msg = wire.wire_of(event)
     if msg is None:
         raise ValueError("response without a readable raw message")
-    return Response(timestamp, client, msg.rcode, response_records(msg), hop_record(msg, records=False))
+    return Response(timestamp, client, msg.rcode, response_records(msg), hop_record(msg, records=False),
+                    json_safe_get(event, "tunframe.cached"))
 
 
 # --------------------------------------------------------------------------- case
@@ -685,10 +690,14 @@ class PaxsonWindow:
         case_by_domain: ``{domain: (case, reason)}`` for every tunnel domain.
         one_transfer: The domains carry one transfer (DNSExfiltrator).
         compressors: Compressor names, see ``parse_compressors``.
+        cached_query_filter: Leave out queries answered from the resolver's cache, and
+            their answers (§6.1). Lines without a mark are never left out.
     """
     case_by_domain: dict
     one_transfer: bool = False
     compressors: tuple = DEFAULT_COMPRESSORS
+    cached_query_filter: bool = False
+    filtered: dict = field(default_factory=lambda: {"queries": 0, "responses": 0})
     _groups: dict = field(default_factory=dict)
     _down: dict = field(default_factory=dict)
 
@@ -698,10 +707,16 @@ class PaxsonWindow:
 
     def add(self, query: Query, domain: str, leaked_mask: int) -> None:
         self._check(domain)
+        if self.cached_query_filter and query.cache_hit:
+            self.filtered["queries"] += 1
+            return
         self._groups.setdefault((query.client, domain), []).append((query, leaked_mask))
 
     def add_response(self, response: Response, domain: str, leaked_mask: int) -> None:
         self._check(domain)
+        if self.cached_query_filter and response.cache_hit:
+            self.filtered["responses"] += 1
+            return
         self._down.setdefault((response.client, domain), []).append((response, leaked_mask))
 
     def add_event(self, event: dict, qname: str, domain: str, leaked_mask: int) -> None:
@@ -804,6 +819,8 @@ class PaxsonWindow:
             "tunnel_active_seconds": round(active, 3),
             "exfil_rate_bytes_per_s": rate,
         }
+        if self.cached_query_filter:
+            window["paxson_cached_filtered"] = dict(self.filtered)
         per_detector = [{"paxson_up_bytes": sum(u["I"].values()), "paxson_up_bytes_by_domain": u["I"],
                          "paxson_up_hop_bytes": sum(u["I_hop"].values()),
                          "paxson_down_bytes": sum(d["I"].values()), "paxson_down_bytes_by_domain": d["I"],
@@ -812,7 +829,10 @@ class PaxsonWindow:
         return window, per_detector
 
     def metadata(self) -> dict:
-        return metadata(self.compressors, self.case_by_domain, self.one_transfer)
+        result = metadata(self.compressors, self.case_by_domain, self.one_transfer)
+        if self.cached_query_filter:
+            result["cached_query_filter"] = "§6.1: without queries the shadow cache marks as answered from the cache"
+        return result
 
 
 def _version(package: str) -> str:

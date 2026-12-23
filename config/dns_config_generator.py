@@ -21,6 +21,17 @@ RNDC_CONTAINER_KEY_PATH = f"/etc/bind/{RNDC_KEY_FILE}"
 BIND_SERVERS = ("resolver", "root-simulator", "tld-simulator")  # config dir == container name
 
 
+# Query log of the simulated root server: every query the resolver forwarded for a tunnel domain
+# (network_model.shadow_cache.validate_live). Relative to /var/cache/bind, docker/root-simulator/cache on the host.
+ROOT_QUERY_LOG = "queries.log"
+ROOT_LOGGING_BLOCK = (
+    "logging {\n"
+    f'    channel tunframe_queries {{ file "{ROOT_QUERY_LOG}"; severity info; print-time iso8601-utc; }};\n'
+    "    category queries { tunframe_queries; };\n"
+    "};\n\n"
+)
+
+
 def rndc_preamble() -> str:
     """named.conf lines that enable rndc on 127.0.0.1 with the generated key."""
     return (
@@ -68,7 +79,8 @@ def generate_all_configs(tunneling_domains: list[str],
                          tunnel_server_ip: str,
                          public_resolver: str,
                          template_dir: str,
-                         output_dir: str) -> None:
+                         output_dir: str,
+                         log_root_queries: bool = False) -> None:
     """
     Generate all DNS configs from templates
 
@@ -79,6 +91,11 @@ def generate_all_configs(tunneling_domains: list[str],
         public_resolver: Public DNS resolver (e.g., "8.8.8.8")
         template_dir: Directory containing template files
         output_dir: Base output directory
+        log_root_queries: Log the queries that reach the simulated root server (``ROOT_QUERY_LOG``)
+
+    The tunnel zones are ``forward only``. BIND's default is ``forward first``: when the
+    forwarder does not answer, the server resolves the name itself, and the tunnel query
+    would leave for the real domain on the internet.
     """
 
     # --- validate-except block: only generated when domains are present ---
@@ -93,6 +110,7 @@ def generate_all_configs(tunneling_domains: list[str],
     resolver_zone_blocks = "".join(
         f'zone "{domain}" IN {{\n'
         f'    type forward;\n'
+        f'    forward only;\n'
         f'    forwarders {{ {ROOT_SERVER_IP}; }};\n'
         f'}};\n'
         for domain in tunneling_domains
@@ -102,6 +120,7 @@ def generate_all_configs(tunneling_domains: list[str],
     root_zone_blocks = "".join(
         f'zone "{domain}" IN {{\n'
         f'    type forward;\n'
+        f'    forward only;\n'
         f'    forwarders {{ {TLD_SERVER_IP}; }};\n'
         f'}};\n'
         for domain in tunneling_domains
@@ -111,6 +130,7 @@ def generate_all_configs(tunneling_domains: list[str],
     tld_zone_blocks = "".join(
         f'zone "{domain}" IN {{\n'
         f'    type forward;\n'
+        f'    forward only;\n'
         f'    forwarders {{ {tunnel_server_ip}; }};\n'
         f'}};\n'
         for domain in tunneling_domains
@@ -133,6 +153,7 @@ def generate_all_configs(tunneling_domains: list[str],
         template_file=f"{template_dir}/root.conf",
         output_file=f"{output_dir}/root-simulator/config/named.conf",
         replacements={
+            "{LOGGING_BLOCK}": ROOT_LOGGING_BLOCK if log_root_queries else "",
             "{ZONE_BLOCKS}": root_zone_blocks,
             "{VALIDATE_EXCEPT_BLOCK}": validate_except_block,
         }

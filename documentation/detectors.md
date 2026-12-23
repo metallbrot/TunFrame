@@ -60,6 +60,17 @@ Before every window TunFrame resets each detector by running its `__init__` agai
 - **Use the time of the log line** (`extract_timestamp()`, whole Unix seconds, or `extract_timestamp_date()`) for time windows, not the wall clock: the evaluation can run seconds behind the traffic.
 - **Keep the instance copyable** with `copy.deepcopy` (no locks, threads or open files on it): the benign-only window runs copies with smaller allowlists. A detector that cannot be copied still runs, but has no FPR for those allowlists.
 
+### Cached queries
+
+TunFrame marks every query the resolver would have answered from its cache (see [Shadow cache](network-model.md#shadow-cache)). By default all detectors see these lines. If the method drops them itself, like the cached query filter of Paxson et al. (§6.1), declare it on the class and TunFrame withholds them from `detect()`:
+
+```python
+class MyDetector(Detector):
+    drops_cached_queries = True
+```
+
+[`detectors.cache_filter`](configuration.md#detectors) can override this for all detectors. To use the mark in another way, read `tunframe.cached`.
+
 ### Trying a detector without Docker
 
 `main.py` always starts a real run. To check that a detector loads, alarms and resets, feed it synthetic lines from the repository root (needs `requirements-dev.txt`):
@@ -79,7 +90,7 @@ print(detector.alarms, detector.names)   # set() {}
 
 ### Log lines
 
-`detect()` receives one parsed DNS-collector event per query or response the resolver saw, e.g. `dns.qname` (its subdomain labels in the case set by [`global.subdomain_case`](configuration.md#global), by default as captured), `dns.qtype`, `dns.flags.qr` (response), `dns.rcode`, `dns.resource-records.an` (answers), `network.query-ip`, `dnstap.timestamp-rfc3339ns`, `tunframe.suspicious` (the suspicious features, see below), and from the raw DNS message `tunframe.qtype_num`, `tunframe.qclass_num` and `tunframe.channels` (bytes per data channel, see [Data channels](#data-channels)); the names and record data in `dns.resource-records` are restored from the raw message too (step 1 below). [`detection/detector_base/feature_extraction.py`](../detection/detector_base/feature_extraction.py) has helpers for them, among others `get_fqdn`, `get_registered_domain`, `extract_subdomain_string`, `shannon_entropy`, `is_response`, `extract_record_type`, `extract_ttl`, `extract_packet_size`, `extract_query_ip`, `extract_timestamp`, `get_txt_content`, `query_payload_bytes` and `answer_payload_bytes`.
+`detect()` receives one parsed DNS-collector event per query or response the resolver saw, e.g. `dns.qname` (its subdomain labels in the case set by [`global.subdomain_case`](configuration.md#global), by default as captured), `dns.qtype`, `dns.flags.qr` (response), `dns.rcode`, `dns.resource-records.an` (answers), `network.query-ip`, `dnstap.timestamp-rfc3339ns`, `tunframe.suspicious` (the suspicious features, see below), and from the raw DNS message `tunframe.qtype_num`, `tunframe.qclass_num` and `tunframe.channels` (bytes per data channel, see [Data channels](#data-channels)); the names and record data in `dns.resource-records` are restored from the raw message too (step 1 below). [`detection/detector_base/feature_extraction.py`](../detection/detector_base/feature_extraction.py) has helpers for them; use these instead of the raw fields where one exists. The [Feature extraction API](feature-extraction.md) documents every helper, with a detector template.
 
 ### Registered domains
 
@@ -212,7 +223,7 @@ A tunnel can carry data in every field an endpoint controls, in both directions:
 
 ### Paxson bound
 
-[`detection/paxson_bound.py`](../detection/paxson_bound.py) implements the information measurement of Paxson et al., *Practical Comprehensive Bounds on Surreptitious Communication Over DNS* (USENIX Security 2013, §2, §5.3, §6.5), as an upper-bound metric. It is not a detector: no thresholds, no fast filter, no cached-query filter, no inspected-domain list. It is computed for the ground-truth tunnel domains of every window and is mainly meant for **tunnel replays**, where the payload is unknown and `estimated_real_traffic_up_bytes` relies on a guessed expansion factor. In DNSExfiltrator windows the exact `net_up_bytes` stays the reference and the bound is a cross-check (`paxson_net_ratio`, [validation script](development.md#tests)).
+[`detection/paxson_bound.py`](../detection/paxson_bound.py) implements the information measurement of Paxson et al., *Practical Comprehensive Bounds on Surreptitious Communication Over DNS* (USENIX Security 2013, §2, §5.3, §6.5), as an upper-bound metric. It is not a detector: no thresholds, no fast filter, no inspected-domain list. The cached-query filter (§6.1) leaves out queries the [shadow cache](network-model.md#shadow-cache) marks, and their answers, unless `detectors.cache_filter` is `none`; `paxson_bound_ablation` gives the uplink bound both ways. It is computed for the ground-truth tunnel domains of every window and is mainly meant for **tunnel replays**, where the payload is unknown and `estimated_real_traffic_up_bytes` relies on a guessed expansion factor. In DNSExfiltrator windows the exact `net_up_bytes` stays the reference and the bound is a cross-check (`paxson_net_ratio`, [validation script](development.md#tests)).
 
 Queries are grouped per client and [registered domain](#registered-domains) and sorted by capture time. Per group four streams are encoded reversibly and compressed with raw DEFLATE (zlib level 9), bzip2 (level 9) and PPMd8 (`pyppmd`, order 6, 16 MiB, with end mark); the smallest output of each stream counts:
 

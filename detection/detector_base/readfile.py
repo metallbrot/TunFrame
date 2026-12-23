@@ -24,9 +24,10 @@ class LogReader:
     caller can tell whether it has caught up with a given point in the log.
     """
 
-    def __init__(self, log_file, start_offset=0, poll_interval=0.05, max_idle_seconds=None):
+    def __init__(self, log_file, start_offset=0, poll_interval=0.05, max_idle_seconds=None, end_offset=None):
         self.path = log_file
         self.offset = start_offset
+        self.end_offset = end_offset
         self._lines = self._follow(start_offset, poll_interval, max_idle_seconds)
 
     def __iter__(self):
@@ -51,6 +52,8 @@ class LogReader:
             last_data_time = time.monotonic()
 
             while True:
+                if self.end_offset is not None and f.tell() >= self.end_offset:
+                    return
                 chunk = f.readline()
                 if chunk:
                     pending += chunk
@@ -93,7 +96,7 @@ class LogReader:
             f.close()
 
 
-def readjson(log_file, start_offset=0, poll_interval=0.05, max_idle_seconds=None) -> LogReader:
+def readjson(log_file, start_offset=0, poll_interval=0.05, max_idle_seconds=None, end_offset=None) -> LogReader:
     """Follow a JSON-lines log file and yield one parsed event per line.
 
     The log is never truncated while the collector writes to it. Each phase
@@ -118,9 +121,11 @@ def readjson(log_file, start_offset=0, poll_interval=0.05, max_idle_seconds=None
         max_idle_seconds: If set, the reader ends after this many seconds
             without new data. By default it never ends on its own; phases end
             through their stop event.
+        end_offset: If set, the reader ends at this byte offset (the end of a
+            line), to read a part of the log again.
 
     Returns:
         LogReader: Iterator of parsed events (``None`` after an idle poll),
         with ``offset`` and ``path`` attributes.
     """
-    return LogReader(log_file, start_offset, poll_interval, max_idle_seconds)
+    return LogReader(log_file, start_offset, poll_interval, max_idle_seconds, end_offset)

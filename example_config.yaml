@@ -7,6 +7,16 @@ global:
 
 detectors:
   active: ["MarkAll"]          # detector directory names; omit to load all
+  cache_filter: per_detector   # who drops queries answered from the (shadow) cache: per_detector | all | none
+
+# Company network: stub clients in 172.16.0.0/16, one internal resolver, monitor on the link between
+# them (documentation/network-model.md). Set every switch to false for the behaviour before it existed.
+# Recorded pcaps are fitted into it beforehand: python3 scripts/pcap_remap.py --benign ... --tunnel ...
+network_model:
+  shadow_cache:
+    enabled: true              # mark every query a caching resolver would have answered from its cache
+    validate_live: true        # compare the marks with the queries BIND really forwarded (DNSExfiltrator)
+  flush_all_caches: true       # empty every BIND cache before each window (false: only the tunnel domains)
 
 timing:
   # Durations: 20m, 5h, 90s, 1h30m, 1.5h ... (a plain number means minutes).

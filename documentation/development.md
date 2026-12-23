@@ -9,15 +9,17 @@ TunFrame/
 ├── requirements.txt               # TunFrame's packages (detectors have their own requirements.txt)
 ├── config/
 │   ├── dns_config_generator.py    # BIND configs and rndc keys from the templates
+│   ├── network_model.py           # Settings and addresses of the network model, cache limits of the resolver
 │   └── templates/                 # resolver, root and TLD named.conf templates
 ├── detection/
-│   ├── capture.py                 # Merges the per-interface traffic captures of a window
+│   ├── capture.py                 # Reads pcaps; merges the per-interface traffic captures of a window
 │   ├── detector_requirements.py   # Checks the packages a detector declares
 │   ├── evaluate.py                # Detector loading, peacetime and wartime loops, allowlists
 │   ├── exfil_payload.py           # Decodes DNSExfiltrator traffic: init, data, dilution, net volume
 │   ├── paxson_bound.py            # Paxson bound: upper bound on the bytes tunnel queries (and responses) can carry
 │   ├── reporting.py               # Run directory: run.json, run.log, configs/
 │   ├── monitoring.py              # Live metrics (metrics.jsonl) and dashboard control requests
+│   ├── shadow_cache.py            # Marks queries the resolver would have answered from its cache; check against BIND
 │   ├── report_charts.py           # Charts and report.html of a run
 │   ├── wire.py                    # Parses the raw DNS message the collector adds (exact labels, types, RDLENGTH, EDNS)
 │   ├── detector_base/
@@ -32,12 +34,13 @@ TunFrame/
 │   ├── dnsexfiltrator-server/     # Server image; volume/ holds the server script
 │   ├── dnsexfiltrator-tests/      # Protocol test suites for the tool
 │   ├── dns-collector/             # Collector config; logs/ holds dnslogs.json
-│   └── pcap-replayer/             # tcpreplay and tcpdump image
+│   └── pcap-replayer/             # tcpreplay and tcpdump image; its entrypoint sets up replay0 and the collector's interface
 ├── documentation/                 # This documentation
 ├── tests/                         # pytest suite (no Docker needed)
 └── scripts/
     ├── dashboard.py               # Live dashboard (http://127.0.0.1:8050)
     ├── dashboard_static/          # Dashboard page, styles and charts
+    ├── pcap_remap.py              # Rewrites recorded pcaps into the network model, before a run
     ├── install_detectors.py       # Installs the packages the detectors declare
     └── validate_paxson_bound.py   # Paxson bound vs. known payload of DNSExfiltrator windows
 ```
@@ -66,11 +69,23 @@ The suite runs without Docker. Run it after every change to `main.py`, `detectio
 | `test_wire.py` | Raw DNS message parser (`detection/wire.py`) on packets built with dnspython (EDNS, NULL, TXT, unknown types, SVCB, compression, truncation, dotted labels), names and types restored from it, eTLD+1 without URL parsing, reverse DNS zones (/24, /48) |
 | `test_data_channels.py` | Bytes per data channel and the downlink (C2) Paxson bound per window and detector |
 | `test_capture.py` | Merging the per-interface traffic captures (`detection/capture.py`) |
+| `test_collector_setup.py` | The collector's interfaces: entrypoint of the replayer (with a fake `ip`), compose file |
+| `test_pcap_remap.py` | Roles, exclusions, warnings, host selection, address allocation, rewriting and its checks, command line |
+| `test_shadow_cache.py` | Shadow cache rules, validation against BIND's query log, cache filter, paired ablation |
+| `test_reproducibility.py` | Same results as before the network model when it is switched off (`tests/data/before_network_model.json`) |
+| `test_network_model_run.py` | A whole run of `main.py` with Docker mocked: remapping, shadow cache, manifest, no duplicates |
+| `test_docker_integration.py` | Opt-in, real containers: a replayed packet is logged once, tunnel queries do not leave for the internet |
 | `test_run_report.py` | Run directory, `run.json`, `run.log`, charts, `report.html`, metrics, dashboard controls |
 | `test_dashboard.py` | Dashboard server: run listing, control endpoint protection, log chunks |
 | `test_wartime_wiring.py` | Order of the Docker orchestration steps in `main.py`, checked on its source |
 
-The dashboard server tests bind a local port and are skipped where that is not permitted.
+The dashboard server tests bind a local port and are skipped where that is not permitted. Tests that rewrite pcaps need `tcprewrite` and are skipped without it.
+
+After a change to `docker/`, the BIND templates or the collector configuration, also run the tests against real containers. They start and stop TunFrame's containers, so no run may be active:
+
+```bash
+TUNFRAME_DOCKER_TESTS=1 python3 -m pytest tests/test_docker_integration.py
+```
 
 After a run with DNSExfiltrator windows, check the bound against the known payload:
 
@@ -102,7 +117,7 @@ The BIND and DNS-collector images in `docker/docker-compose.yml` are pinned by d
 
 Packages of a detector do not belong in TunFrame's `requirements.txt` but in the detector's own, see [Requirements](detectors.md#requirements). `packaging` reads those files.
 
-Optional on the host: `editcap` (Wireshark) to cut the peacetime part off the benign pcap, see [Run lifecycle](run-lifecycle.md#2-peacetime-optional).
+On the host: `tcprewrite` (tcpreplay) to rewrite the pcaps, see [Network model](network-model.md#remapping). Optional: `editcap` (Wireshark) to cut the peacetime part off the benign pcap, see [Run lifecycle](run-lifecycle.md#2-peacetime-optional).
 
 ## Adding a detector
 
