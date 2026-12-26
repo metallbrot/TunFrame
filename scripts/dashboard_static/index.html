@@ -60,7 +60,7 @@
   </section>
 
   <section class="card span-8" id="results-card" aria-labelledby="h-results">
-    <h2 id="h-results"><span id="results-title">Detection results</span><span class="spacer"></span>
+    <h2 id="h-results"><span id="results-title">Detection results</span> <span role="group" aria-label="Kind of tunnel window" class="seg source-seg" hidden></span> <span class="spacer"></span>
       <span role="group" aria-label="Metric" id="metric-buttons" class="seg"></span>
       <button id="table-toggle" class="btn btn-small" aria-pressed="false">Table</button></h2>
     <div class="chart" id="chart-results"></div>
@@ -76,13 +76,13 @@
   </section>
 
   <section class="card span-12" id="heat-card" aria-labelledby="h-heat">
-    <h2 id="h-heat"><span id="heat-title">Heatmap</span><span class="spacer"></span>
+    <h2 id="h-heat"><span id="heat-title">Heatmap</span> <span role="group" aria-label="Kind of tunnel window" class="seg source-seg" hidden></span> <span class="spacer"></span>
       <span role="group" aria-label="Heatmap metric" id="heat-buttons" class="seg"></span></h2>
     <div class="chart" id="chart-heat"></div>
   </section>
 
   <section class="card span-12" id="detectors-card" aria-labelledby="h-detectors">
-    <h2 id="h-detectors">Detectors <span class="muted small" id="det-sub"></span>
+    <h2 id="h-detectors">Detectors <span role="group" aria-label="Kind of tunnel window" class="seg source-seg" hidden></span> <span class="muted small" id="det-sub"></span>
       <span class="spacer"></span>
       <span role="group" aria-label="Ranking" id="det-mode" class="seg" hidden>
         <button data-mode="wartime" aria-pressed="true">Wartime</button><button data-mode="benign" aria-pressed="false">Benign-only</button></span></h2>
@@ -109,12 +109,26 @@
   </section>
 
   <section class="card span-12" id="configrank-card" aria-labelledby="h-configrank">
-    <h2 id="h-configrank">Configuration ranking <span class="muted small">leaked volume before the alarm, mean over all detectors · click a column to sort (first click: most evasive first)</span></h2>
-    <div class="table-wrap"><table id="config-rank"></table></div>
+    <h2 id="h-configrank">Configuration ranking <span role="group" aria-label="Kind of tunnel window" class="seg source-seg" hidden></span> <span class="muted small">leaked volume before the alarm, mean over all detectors · click a column to sort (first click: most evasive first), a row to select</span><span class="spacer"></span></h2>
+    <div class="table-wrap"><table id="config-rank" class="clickable"></table></div>
+    <div id="config-view" class="detector-view" hidden>
+      <div class="det-head"><div><div id="cfg-name" class="cur-name"></div><div id="cfg-status" class="muted"></div></div>
+        <select id="cfg-select" aria-label="Configuration"></select></div>
+      <div class="mini-kpis" id="cfg-kpis"></div>
+      <h3>Parameters</h3>
+      <dl class="params" id="cfg-params"></dl>
+      <div class="subgrid">
+        <div><h3>Precision, recall and F1 by detector</h3><div class="chart" id="chart-cfg-prf"></div></div>
+        <div><h3>Leaked before the alarm <span class="muted small">lower is better</span></h3>
+          <div class="chart" id="chart-cfg-leak"></div></div>
+      </div>
+      <h3>Per detector</h3>
+      <div class="table-wrap"><table id="cfg-table"></table></div>
+    </div>
   </section>
 
   <section class="card span-12" id="compare-card" aria-labelledby="h-compare">
-    <h2 id="h-compare">Compare <span class="muted small" id="cmp-sub"></span><span class="spacer"></span>
+    <h2 id="h-compare">Compare <span role="group" aria-label="Kind of tunnel window" class="seg source-seg" hidden></span> <span class="muted small" id="cmp-sub"></span><span class="spacer"></span>
       <span role="group" aria-label="Compare" id="cmp-mode" class="seg">
         <button data-mode="detectors" aria-pressed="true">Two detectors</button><button data-mode="configs" aria-pressed="false">Two configurations</button></span></h2>
     <div class="compare-controls">
@@ -133,12 +147,12 @@
   </section>
 
   <section class="card span-12" id="paxsonrank-card" aria-labelledby="h-paxsonrank">
-    <h2 id="h-paxsonrank">Paxson bound by domain <span class="muted small">upper bound on the bytes the queries to each tunnel domain can carry, per window, whatever the encoding · click a column to sort</span></h2>
+    <h2 id="h-paxsonrank">Paxson bound by domain <span role="group" aria-label="Kind of tunnel window" class="seg source-seg" hidden></span> <span class="muted small">upper bound on the bytes the queries to each tunnel domain can carry, per window, whatever the encoding · click a column to sort</span><span class="spacer"></span></h2>
     <div class="table-wrap"><table id="paxson-rank"></table></div>
   </section>
 
   <section class="card span-6" id="tradeoff-card" aria-labelledby="h-tradeoff">
-    <h2 id="h-tradeoff">Leakage over false alarms <span class="muted small" id="tradeoff-sub">lower left is better</span><span class="spacer"></span>
+    <h2 id="h-tradeoff">Leakage over false alarms <span role="group" aria-label="Kind of tunnel window" class="seg source-seg" hidden></span> <span class="muted small" id="tradeoff-sub">lower left is better</span><span class="spacer"></span>
       <span role="group" aria-label="Leakage measure" id="tradeoff-y" class="seg"></span>
       <span role="group" aria-label="Points" id="tradeoff-mode" class="seg">
         <button data-mode="means" aria-pressed="true">Detector means</button><button data-mode="configs" aria-pressed="false">Per configuration</button></span></h2>
